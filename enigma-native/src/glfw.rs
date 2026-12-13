@@ -305,18 +305,14 @@ fn deliver(events: Vec<Event>, cbs: Callbacks) {
 
 fn key_to_char(key: c_int, mods: c_int) -> Option<c_uint> {
     let shift = mods & 0x1 != 0;
-    let ch = match key {
-        32..=96 | 65..=90 => {
-            let mut c = key as u8;
-            if !shift && c.is_ascii_uppercase() {
-                c = c.to_ascii_lowercase();
-            }
-            c as u32
-        }
-        49..=57 => key as u32,
-        _ => return None,
-    };
-    Some(ch)
+    if !(32..=96).contains(&key) {
+        return None;
+    }
+    let mut c = key as u8;
+    if !shift && c.is_ascii_uppercase() {
+        c = c.to_ascii_lowercase();
+    }
+    Some(c as u32)
 }
 
 // ---------------------------------------------------------------- lifecycle
