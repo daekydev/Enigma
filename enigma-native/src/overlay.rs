@@ -57,9 +57,11 @@ unsafe fn compile(kind: u32, source: &str) -> u32 {
     let mut ok: i32 = 0;
     glGetShaderiv(shader, GL_COMPILE_STATUS, &mut ok);
     if ok == 0 {
-        let mut log = [0i8; 512];
+        let mut log = [0 as GLchar; 512];
         glGetShaderInfoLog(shader, 512, std::ptr::null_mut(), log.as_mut_ptr());
-        let msg = std::ffi::CStr::from_ptr(log.as_ptr()).to_string_lossy().to_string();
+        let msg = std::ffi::CStr::from_ptr(log.as_ptr() as *const std::ffi::c_char)
+            .to_string_lossy()
+            .to_string();
         log::error!("overlay shader compile failed: {msg}");
     }
     shader
