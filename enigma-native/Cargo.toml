@@ -1,0 +1,23 @@
+[package]
+name = "enigma-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Enigma Android runtime: EGL surface, touch controls, GLFW ABI shim, JVM bootstrap"
+
+[lib]
+crate-type = ["cdylib"]
+name = "enigma"
+
+[dependencies]
+enigma-core = { path = "../enigma-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+libloading = "0.8"
+jni = { version = "0.21", features = ["invocation"] }
+jni-sys = "0.3"
+log = "0.4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.14"

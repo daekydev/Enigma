@@ -1,2 +1,125 @@
 # Enigma
-Enigma is a software can use built in rust for play Minecraft Java on Android devices
+
+Android uzerinde Minecraft Java surumunu calistirmak icin Rust ile yazilmis bir
+launcher. PojavLauncher kodu kullanilmaz. Kendi pencere, girdi ve baslatma
+katmani Rust'tadir.
+
+## Ne var
+
+| Katman | Dil | Durum |
+| --- | --- | --- |
+| Surum listesi, kutuphane ve asset indirme, sha1 dogrulama | Rust (`enigma-core`) | Calisiyor, host'ta test edildi |
+| Fabric / Quilt profil kurulumu | Rust | Yazildi, test edilmedi |
+| Launch komut satiri (classpath, JVM argumanlari, asset index) | Rust | Yazildi, `cargo check` gecti |
+| EGL/GLES yuzeyi, Android `Surface` | Rust | Yazildi, cihazda test edilmedi |
+| GLFW 3 ABI (`libglfw.so` yerine `libenigma.so`) | Rust | 120+ sembol, cihazda test edilmedi |
+| Dokunmatik kontroller (joystick, bakis, tuslar, hotbar) | Rust + GLES cizim | Yazildi, cihazda test edilmedi |
+| JVM baslatma (`JNI_CreateJavaVM`) | Rust | Yazildi, cihazda test edilmedi |
+| `libopenal.so` yerine sessiz stub | Rust | Ses yok, oyunun acilmasi icin |
+| Launcher arayuzu | Kotlin | Yazildi, derlenmedi |
+| APK build | GitHub Actions | `.github/workflows/android.yml` |
+
+## Mimari
+
+```
+Kotlin (launcher UI, SurfaceView)
+   |
+   | JNI  (dev.enigma.launcher.Native)
+   v
+libenigma.so  (Rust, tek kutuphane)
+   |- egl.rs      EGL/GLES yuzeyi, ANativeWindow
+   |- glfw.rs     GLFW 3 ABI -> Android pencere + dokunmatik girdi
+   |- touch.rs    joystick / bakis / tus yerlesimi ve esleme
+   |- overlay.rs  kontrollerin GLES ile cizimi (glfwSwapBuffers icinde)
+   |- glshim.rs   GL -> GLES yonlendirme (istege bagli)
+   |- openal.rs   sessiz OpenAL yerine gecen stub
+   |- jvm.rs      libjvm.so yukleme ve Minecraft main cagrisi
+   |- bridge.rs   JNI giris noktalari
+   |
+   v
+enigma-core  (saf Rust, Android'den bagimsiz)
+   |- manifest.rs  version_manifest, version json, kurallar, inheritsFrom
+   |- launch.rs    JVM + oyun argumanlari, classpath, natives
+   |- meta.rs      indirme akisi, Fabric/Quilt profili
+   |- download.rs  paralel indirme, sha1
+   |- auth.rs      cevrimdisi hesap (Microsoft icin iskelet)
+   |- config.rs    kullanici ayarlari
+```
+
+Minecraft hala Java bytecode'dur; bu yuzden cihazda bir Android OpenJDK calisir.
+Rust'un sahiplendigi kisim JVM'in disinda kalan her seydir: pencere, EGL,
+girdi, dokunmatik kontroller, indirme ve baslatma. Istek bu yonde
+"native port" olarak yorumlandi. Minecraft'in tum render kodunu yeniden yazmak
+ayri bir yillik projedir.
+
+## APK build (GitHub Actions)
+
+`main` dalina push et, ya da Actions > **Android APK** > *Run workflow*.
+Artifact: `enigma-debug-apk`.
+
+Build su adimlari yapar:
+
+1. NDK 26.3 + Android 34 kurar.
+2. `cargo ndk` ile `libenigma.so` derler (arm64-v8a, x86_64).
+3. Istege bagli Java runtime ve LWJGL native dosyalarini APK'ya koyar.
+4. `gradle assembleDebug` ile APK uretir.
+
+### APK'nin Minecraft acmasi icin gereken iki dis parca
+
+Bunlar telif ve boyut nedeniyle depoda tutulmaz. Repo ayarlarinda
+**Settings > Secrets and variables > Actions > Variables** altina ekle:
+
+| Degisken | Icerik | Nereye konur |
+| --- | --- | --- |
+| `JRE_URL` | arm64 Android OpenJDK arsivi (`.tar.xz` / `.tar.gz`) | `assets/jre/` (icinde `lib/server/libjvm.so`) |
+| `LWJGL_NATIVES_URL` | LWJGL 3 native `.zip` (Android icin derlenmis, en az `liblwjgl.so`) | `assets/natives/` |
+
+Bu iki degisken bos ise APK yine uretilir, launcher acilir, surum listesi gelir,
+ama oyun baslamaz: uygulama "Java calisma zamani bulunamadi" der.
+
+Kendi JRE'ni cihaza da koyabilirsin:
+`/sdcard/Android/data/dev.enigma.launcher/files/jre/`.
+
+## Cihazda test
+
+1. APK'yi kur, ac.
+2. Kullanici adi, surum, mod yukleyici (vanilla/fabric/quilt) sec.
+3. RAM ve kontrol boyutunu ayarla, **BASLAT**.
+4. Ilk acilista surum dosyalari iner (yuzlerce MB).
+5. Log: `adb logcat -s Enigma` ve `files/game/logs/latest.log`.
+
+Kontroller: sol alt sanal joystick, sag yarida surukleme = bakis, sag
+kumedeki yuvarlak tuslar = saldiri / zipla / kullan / egil / kos, ust seritte
+hotbar, sag ustte perspektif (F5) ve ESC.
+
+## Bilinen eksikler (siralı)
+
+1. **LWJGL native'lari**: Android icin derlenmis `liblwjgl.so` gerekir. Bu
+   depoda uretilmez, CI degiskeni ile eklenir.
+2. **Masaustu GL cevirisi**: Minecraft 1.17+ GL 3.2 ister. `glshim.rs` GLES'e
+   yonlendirir ve eksik masaustu fonksiyonlarini bos gecirir; tam calisma icin
+   gl4es veya ANGLE baglanmali. `renderer = gl4es` secenegi `libgl4es.so`'yu
+   arar.
+3. **Ses**: OpenAL stub sessizdir. AAudio'ya baglanmasi gerekir.
+4. **Microsoft hesabi**: sadece cevrimdisi hesap var.
+5. **Forge/NeoForge**: yuklenmiyor, Fabric ve Quilt var.
+6. **Dokunmatik kontrol duzeni**: cihazda gorulmedi, ilk testte ayar gerekir.
+
+## Yerel kontrol
+
+```bash
+cargo check -p enigma-core
+cargo check -p enigma-native      # host'ta tipler kontrol edilir
+```
+
+APK uretimi NDK ister:
+
+```bash
+cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build --release
+gradle -p android assembleDebug
+```
+
+## Lisans
+
+GPL-3.0. Minecraft, Mojang/Microsoft'in tescilli yazilimidir. Bu proje oyun
+dosyalarini dagitmaz, yalnizca indirir.

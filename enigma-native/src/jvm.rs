@@ -1,0 +1,157 @@
+//! JVM bootstrap: loads a bundled Android OpenJDK and runs Minecraft.
+
+use jni::objects::{JObject, JValue};
+use jni::JavaVM;
+use jni_sys::{JavaVMInitArgs, JNI_GetCreatedJavaVMs, JNI_VERSION_1_8};
+use std::ffi::{c_char, c_void, CString};
+use std::path::{Path, PathBuf};
+
+pub struct JvmSpec {
+    pub jre_home: PathBuf,
+    pub classpath: Vec<PathBuf>,
+    pub main_class: String,
+    pub jvm_args: Vec<String>,
+    pub game_args: Vec<String>,
+}
+
+fn find_libjvm(jre_home: &Path) -> Option<PathBuf> {
+    let candidates = [
+        "lib/server/libjvm.so",
+        "lib/aarch64/server/libjvm.so",
+        "lib/arm/server/libjvm.so",
+        "lib/x86_64/server/libjvm.so",
+        "lib/client/libjvm.so",
+        "jre/lib/server/libjvm.so",
+        "jre/lib/aarch64/server/libjvm.so",
+    ];
+    for candidate in candidates {
+        let path = jre_home.join(candidate);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Sends the JVM's stdout/stderr to `logs/latest.log`.
+pub fn redirect_stdout(log_path: &Path) {
+    use std::os::fd::AsRawFd;
+    let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(log_path)
+    else {
+        return;
+    };
+    let fd = file.as_raw_fd();
+    unsafe {
+        libc::dup2(fd, 1);
+        libc::dup2(fd, 2);
+    }
+    std::mem::forget(file);
+}
+
+pub fn launch(spec: &JvmSpec) -> Result<(), String> {
+    let libjvm = find_libjvm(&spec.jre_home)
+        .ok_or_else(|| format!("libjvm.so bulunamadi: {}", spec.jre_home.display()))?;
+    log::info!("loading {}", libjvm.display());
+
+    let classpath = spec
+        .classpath
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(":");
+
+    let mut options: Vec<String> = Vec::new();
+    options.push(format!("-Djava.class.path={classpath}"));
+    options.extend(spec.jvm_args.iter().cloned());
+
+    let c_options: Vec<CString> = options
+        .iter()
+        .filter_map(|o| CString::new(o.as_str()).ok())
+        .collect();
+    let mut raw_options: Vec<jni_sys::JavaVMOption> = c_options
+        .iter()
+        .map(|o| jni_sys::JavaVMOption {
+            optionString: o.as_ptr() as *mut c_char,
+            extraInfo: std::ptr::null_mut(),
+        })
+        .collect();
+
+    let mut args = JavaVMInitArgs {
+        version: JNI_VERSION_1_8,
+        nOptions: raw_options.len() as i32,
+        options: raw_options.as_mut_ptr(),
+        ignoreUnrecognized: 1u8 as jni_sys::jboolean,
+    };
+
+    let lib = unsafe {
+        libloading::Library::new(&libjvm).map_err(|e| format!("dlopen: {e}"))?
+    };
+    let create: libloading::Symbol<unsafe extern "system" fn(*mut *mut jni_sys::JavaVM, *mut *mut c_void, *mut c_void) -> i32> =
+        unsafe { lib.get(b"JNI_CreateJavaVM\0") }.map_err(|e| format!("JNI_CreateJavaVM: {e}"))?;
+
+    let mut vm_ptr: *mut jni_sys::JavaVM = std::ptr::null_mut();
+    let mut env_ptr: *mut c_void = std::ptr::null_mut();
+    let rc = unsafe {
+        create(
+            &mut vm_ptr,
+            &mut env_ptr,
+            &mut args as *mut JavaVMInitArgs as *mut c_void,
+        )
+    };
+    if rc != 0 || vm_ptr.is_null() {
+        return Err(format!("JVM baslatilamadi (kod {rc})"));
+    }
+    log::info!("JVM started");
+
+    let vm = unsafe { JavaVM::from_raw(vm_ptr) }.map_err(|e| format!("JavaVM: {e}"))?;
+    let mut env = vm
+        .attach_current_thread()
+        .map_err(|e| format!("attach: {e}"))?;
+
+    let main_class = spec.main_class.replace('.', "/");
+    env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+        let class = env.find_class(&main_class)?;
+        let count = spec.game_args.len() as i32;
+        let array = env.new_object_array(count, "java/lang/String", JObject::null())?;
+        for (i, arg) in spec.game_args.iter().enumerate() {
+            let value = env.new_string(arg)?;
+            env.set_object_array_element(&array, i as i32, value)?;
+        }
+        let object: JObject = array.into();
+        env.call_static_method(
+            &class,
+            "main",
+            "([Ljava/lang/String;)V",
+            &[JValue::Object(&object)],
+        )?;
+        Ok(())
+    })
+    .map_err(|e| format!("main cagrisi: {e}"))?;
+
+    log::info!("Minecraft main returned");
+    Ok(())
+}
+
+/// True when a JVM is already inside this process (second launch attempt).
+pub fn jvm_exists() -> bool {
+    unsafe {
+        let mut vm: *mut jni_sys::JavaVM = std::ptr::null_mut();
+        let mut count: i32 = 0;
+        let rc = JNI_GetCreatedJavaVMs(&mut vm, 1, &mut count);
+        rc == 0 && count > 0
+    }
+}
+
+/// Finds a JRE inside the app directory. CI can bundle one, users can drop one in.
+pub fn locate_jre(root: &Path) -> Option<PathBuf> {
+    for candidate in [root.join("jre"), root.join("java"), root.join("runtime")] {
+        if find_libjvm(&candidate).is_some() {
+            return Some(candidate);
+        }
+    }
+    None
+}

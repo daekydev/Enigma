@@ -1,0 +1,14 @@
+[package]
+name = "enigma-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Launcher core for Enigma: manifests, downloads, launch arguments"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+sha1 = "0.10"
+md-5 = "0.10"
+ureq = { version = "2.10", default-features = false, features = ["tls", "gzip"] }
