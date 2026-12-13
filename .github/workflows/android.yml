@@ -1,0 +1,96 @@
+name: Android APK
+
+on:
+  push:
+    paths-ignore:
+      - "**.md"
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  NDK_VERSION: 26.3.11579264
+
+jobs:
+  apk:
+    name: Build debug APK
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Android NDK and platform
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "ndk;${NDK_VERSION}" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: cargo-ndk
+        run: cargo install cargo-ndk --version 3.5.4 --locked
+
+      - name: Remove old native libraries
+        run: rm -rf android/app/src/main/jniLibs
+
+      - name: Build native runtime
+        run: |
+          cargo ndk \
+            -t arm64-v8a \
+            -t x86_64 \
+            -o android/app/src/main/jniLibs \
+            build --release
+          ls -R android/app/src/main/jniLibs
+
+      - name: Bundle Java runtime (optional)
+        if: ${{ vars.JRE_URL != '' }}
+        run: |
+          rm -rf /tmp/jre android/app/src/main/assets/jre
+          mkdir -p /tmp/jre android/app/src/main/assets/jre
+          curl -fL "${{ vars.JRE_URL }}" -o /tmp/jre.tar
+          case "${{ vars.JRE_URL }}" in
+            *.tar.xz) tar -xJf /tmp/jre.tar -C /tmp/jre --strip-components=1 ;;
+            *.tar.gz|*.tgz) tar -xzf /tmp/jre.tar -C /tmp/jre --strip-components=1 ;;
+            *) tar -xf /tmp/jre.tar -C /tmp/jre --strip-components=1 ;;
+          esac
+          cp -a /tmp/jre/. android/app/src/main/assets/jre/
+          find android/app/src/main/assets/jre -name "libjvm.so" -print
+
+      - name: Bundle LWJGL natives (optional)
+        if: ${{ vars.LWJGL_NATIVES_URL != '' }}
+        run: |
+          rm -rf /tmp/lwjgl android/app/src/main/assets/natives
+          mkdir -p /tmp/lwjgl android/app/src/main/assets/natives
+          curl -fL "${{ vars.LWJGL_NATIVES_URL }}" -o /tmp/lwjgl.zip
+          unzip -o /tmp/lwjgl.zip -d /tmp/lwjgl
+          find /tmp/lwjgl -name "*.so" -exec cp {} android/app/src/main/assets/natives/ \;
+          ls android/app/src/main/assets/natives
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.7"
+
+      - name: Build APK
+        run: gradle -p android assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: enigma-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

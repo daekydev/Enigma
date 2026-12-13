@@ -1,0 +1,21 @@
+# Rust
+/target/
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/jniLibs/
+android/app/src/main/assets/jre/
+android/app/src/main/assets/natives/
+*.apk
+*.aab
+
+# Editors
+.idea/
+.vscode/
+*.iml
+
+# OS
+.DS_Store

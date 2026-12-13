@@ -1,0 +1,305 @@
+//! Builds the JVM command line for a resolved version.
+
+use crate::config::GameConfig;
+use crate::download::Job;
+use crate::error::{Error, Result};
+use crate::files::GameDirs;
+use crate::manifest::{
+    maven_path, ArgValue, Argument, VersionDetails,
+};
+use std::path::{Path, PathBuf};
+
+pub struct LaunchPlan {
+    pub main_class: String,
+    pub jvm_args: Vec<String>,
+    pub game_args: Vec<String>,
+    pub classpath: Vec<PathBuf>,
+    pub natives_dir: PathBuf,
+    pub asset_jobs: Vec<Job>,
+    pub library_jobs: Vec<Job>,
+}
+
+impl LaunchPlan {
+    /// Full argv for the JVM, classpath first.
+    pub fn argv(&self) -> Vec<String> {
+        let mut argv = self.jvm_args.clone();
+        argv.push("-cp".to_string());
+        let cp = self
+            .classpath
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(":");
+        argv.push(cp);
+        argv.push(self.main_class.clone());
+        argv.extend(self.game_args.clone());
+        argv
+    }
+}
+
+pub struct BuildInput<'a> {
+    pub version: &'a VersionDetails,
+    pub dirs: &'a GameDirs,
+    pub config: &'a GameConfig,
+    pub username: &'a str,
+    pub uuid: &'a str,
+    pub access_token: &'a str,
+    pub jre_home: &'a Path,
+    pub natives_dir: &'a Path,
+    /// Absolute path of our GLFW/GL/OpenAL shim library, if it may be loaded by name.
+    pub shim_lib_name: &'a str,
+    /// Desktop-GL translation layer, e.g. `libgl4es.so`. Empty means GLES passthrough.
+    pub gl_lib_name: &'a str,
+}
+
+pub fn build(input: BuildInput<'_>) -> Result<LaunchPlan> {
+    let version = input.version;
+    let dirs = input.dirs;
+
+    let mut classpath: Vec<PathBuf> = Vec::new();
+    let mut library_jobs: Vec<Job> = Vec::new();
+
+    let client = version
+        .downloads
+        .client
+        .clone()
+        .ok_or_else(|| Error::Missing("client jar".into()))?;
+    let jar_id = version
+        .client_jar_id
+        .clone()
+        .unwrap_or_else(|| version.id.clone());
+    let client_jar = dirs.client_jar(&jar_id);
+    library_jobs.push(Job {
+        url: client.url.clone(),
+        path: client_jar.clone(),
+        sha1: Some(client.sha1.clone()),
+        size: client.size,
+        label: "Minecraft client".into(),
+    });
+
+    for lib in &version.libraries {
+        if !version.library_allowed(lib) {
+            continue;
+        }
+        // Native parts are supplied by Enigma itself; never download Mojang's.
+        if lib.natives.is_some() {
+            continue;
+        }
+        let artifact = match lib.downloads.artifact.clone() {
+            Some(a) if !a.url.is_empty() => a,
+            _ => {
+                let Some(base) = lib.url.clone() else { continue };
+                let Some(path) = maven_path(&lib.name) else { continue };
+                crate::manifest::Artifact {
+                    url: format!("{}/{}", base.trim_end_matches('/'), path),
+                    path: path.clone(),
+                    ..Default::default()
+                }
+            }
+        };
+        if artifact.path.is_empty() {
+            continue;
+        }
+        classpath.push(dirs.libraries().join(&artifact.path));
+        if !artifact.url.is_empty() {
+            library_jobs.push(Job {
+                url: artifact.url.clone(),
+                path: dirs.libraries().join(&artifact.path),
+                sha1: if artifact.sha1.is_empty() {
+                    None
+                } else {
+                    Some(artifact.sha1.clone())
+                },
+                size: artifact.size,
+                label: maven_key_short(&lib.name),
+            });
+        }
+    }
+    classpath.push(client_jar);
+
+    let mut asset_jobs = Vec::new();
+    if let Some(index) = &version.asset_index {
+        if !index.url.is_empty() {
+            asset_jobs.push(Job {
+                url: index.url.clone(),
+                path: dirs.indexes().join(format!("{}.json", index.id)),
+                sha1: if index.sha1.is_empty() {
+                    None
+                } else {
+                    Some(index.sha1.clone())
+                },
+                size: index.size,
+                label: format!("assets {}", index.id),
+            });
+        }
+    }
+
+    let mut vars: Vec<(String, String)> = vec![
+        ("auth_player_name".into(), input.username.to_string()),
+        ("version_name".into(), version.id.clone()),
+        ("game_directory".into(), input.config.game_dir.display().to_string()),
+        ("assets_root".into(), dirs.assets().display().to_string()),
+        ("game_assets".into(), dirs.assets().display().to_string()),
+        (
+            "assets_index_name".into(),
+            if version.assets.is_empty() {
+                version.id.clone()
+            } else {
+                version.assets.clone()
+            },
+        ),
+        ("auth_uuid".into(), input.uuid.to_string()),
+        ("auth_access_token".into(), input.access_token.to_string()),
+        ("auth_session".into(), input.access_token.to_string()),
+        ("clientid".into(), String::new()),
+        ("auth_xuid".into(), String::new()),
+        ("user_type".into(), "msa".into()),
+        ("user_properties".into(), "{}".into()),
+        ("version_type".into(), version.kind.clone()),
+        ("natives_directory".into(), input.natives_dir.display().to_string()),
+        (
+            "launcher_name".into(),
+            crate::LAUNCHER_NAME.to_string(),
+        ),
+        (
+            "launcher_version".into(),
+            crate::LAUNCHER_VERSION.to_string(),
+        ),
+        (
+            "classpath_separator".into(),
+            ":".to_string(),
+        ),
+        (
+            "library_directory".into(),
+            dirs.libraries().display().to_string(),
+        ),
+        ("resolution_width".into(), input.config.width.to_string()),
+        ("resolution_height".into(), input.config.height.to_string()),
+    ];
+    let classpath_string = classpath
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(":");
+    vars.push(("classpath".into(), classpath_string));
+
+    let mut jvm_args: Vec<String> = Vec::new();
+    if let Some(args) = &version.arguments {
+        push_arguments(&mut jvm_args, &args.jvm, &vars);
+    }
+
+    // Enigma runtime switches. These replace the desktop LWJGL natives.
+    let jre = input.jre_home.display().to_string();
+    jvm_args.extend([
+        format!("-Xmx{}M", input.config.ram_mb),
+        format!("-Xms{}M", (input.config.ram_mb / 2).max(256)),
+        "-XX:+UseG1GC".into(),
+        "-XX:+ParallelRefProcEnabled".into(),
+        "-XX:MaxGCPauseMillis=50".into(),
+        "-XX:+UnlockExperimentalVMOptions".into(),
+        "-XX:G1NewSizePercent=20".into(),
+        "-XX:G1MaxNewSizePercent=40".into(),
+        "-XX:G1HeapRegionSize=8M".into(),
+        "-XX:G1ReservePercent=20".into(),
+        format!("-Djava.home={jre}"),
+        "-Djava.awt.headless=false".into(),
+        "-Duser.language=en".into(),
+        "-Duser.home=.".into(),
+        "-Dfile.encoding=UTF-8".into(),
+        "-Dorg.lwjgl.glfw.libname=".to_string() + input.shim_lib_name,
+        format!("-Djava.library.path={}", input.natives_dir.display()),
+        format!("-Dorg.lwjgl.librarypath={}", input.natives_dir.display()),
+    ]);
+    if !input.gl_lib_name.is_empty() {
+        jvm_args.push(format!("-Dorg.lwjgl.opengl.libname={}", input.gl_lib_name));
+    }
+    if input.config.debug {
+        jvm_args.push("-Dorg.lwjgl.util.Debug=true".into());
+        jvm_args.push("-Dorg.lwjgl.util.DebugLoader=true".into());
+    }
+
+    let mut game_args: Vec<String> = Vec::new();
+    match &version.arguments {
+        Some(args) => push_arguments(&mut game_args, &args.game, &vars),
+        None => {
+            let legacy = version.minecraft_arguments.clone().unwrap_or_default();
+            for token in legacy.split_whitespace() {
+                game_args.push(token.to_string());
+            }
+            substitute_all(&mut game_args, &vars);
+        }
+    }
+    if !game_args.iter().any(|a| a == "--username") {
+        game_args.extend([
+            "--username".into(),
+            input.username.to_string(),
+            "--uuid".into(),
+            input.uuid.to_string(),
+            "--accessToken".into(),
+            input.access_token.to_string(),
+            "--userType".into(),
+            "msa".into(),
+            "--version".into(),
+            version.id.clone(),
+            "--gameDir".into(),
+            input.config.game_dir.display().to_string(),
+            "--assetsDir".into(),
+            dirs.assets().display().to_string(),
+            "--assetIndex".into(),
+            if version.assets.is_empty() {
+                version.id.clone()
+            } else {
+                version.assets.clone()
+            },
+        ]);
+    }
+
+    Ok(LaunchPlan {
+        main_class: version.main_class.clone(),
+        jvm_args,
+        game_args,
+        classpath,
+        natives_dir: input.natives_dir.to_path_buf(),
+        asset_jobs,
+        library_jobs,
+    })
+}
+
+fn push_arguments(out: &mut Vec<String>, args: &[Argument], vars: &[(String, String)]) {
+    for arg in args {
+        match arg {
+            Argument::Plain(value) => out.push(substitute(value, vars)),
+            Argument::Ruled { rules, value } => {
+                if !crate::manifest::rules_allow(rules, true) {
+                    continue;
+                }
+                match value {
+                    ArgValue::One(v) => out.push(substitute(v, vars)),
+                    ArgValue::Many(list) => {
+                        for v in list {
+                            out.push(substitute(v, vars));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn substitute(value: &str, vars: &[(String, String)]) -> String {
+    let mut out = value.to_string();
+    for (key, replacement) in vars {
+        out = out.replace(&format!("${{{key}}}"), replacement);
+    }
+    out
+}
+
+fn substitute_all(values: &mut [String], vars: &[(String, String)]) {
+    for value in values.iter_mut() {
+        *value = substitute(value, vars);
+    }
+}
+
+fn maven_key_short(name: &str) -> String {
+    name.split(':').nth(1).unwrap_or("library").to_string()
+}
