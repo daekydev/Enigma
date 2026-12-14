@@ -106,6 +106,13 @@ jobs:
           curl -fL "$LWJGL_URL" -o /tmp/lwjgl.zip
           unzip -o /tmp/lwjgl.zip -d /tmp/lwjgl
           find /tmp/lwjgl -name "*.so" -exec cp {} android/app/src/main/assets/natives/ \;
+          # Minecraft's file dialogs need the tinyfd native, which the Anmican
+          # bundle omits. Pull it from the official LWJGL 3.4.3 native jar.
+          TINYFD_URL="https://repo1.maven.org/maven2/org/lwjgl/lwjgl-tinyfd/3.4.3/lwjgl-tinyfd-3.4.3-natives-linux-arm64.jar"
+          curl -fL "$TINYFD_URL" -o /tmp/tinyfd.jar
+          rm -rf /tmp/tinyfd && mkdir -p /tmp/tinyfd
+          unzip -o /tmp/tinyfd.jar -d /tmp/tinyfd >/dev/null
+          find /tmp/tinyfd -name "liblwjgl_tinyfd.so" -exec cp {} android/app/src/main/assets/natives/ \;
           ls android/app/src/main/assets/natives
 
       - name: Gradle

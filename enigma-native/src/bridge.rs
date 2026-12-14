@@ -429,15 +429,25 @@ fn run_game(
     if !vk_dst.exists() {
         for src in [
             "/system/lib64/libvulkan.so",
+            "/system/lib64/libvulkan.so.1",
             "/system/lib/libvulkan.so",
+            "/system/lib/libvulkan.so.1",
             "/vendor/lib64/libvulkan.so",
+            "/vendor/lib64/libvulkan.so.1",
+            "/vendor/lib/libvulkan.so",
         ] {
             let src = std::path::Path::new(src);
             if src.is_file() {
-                let _ = std::fs::copy(src, &vk_dst);
-                break;
+                if std::fs::copy(src, &vk_dst).is_ok() {
+                    break;
+                }
             }
         }
+    }
+    // Also provide the unversioned name some code paths look for.
+    let vk_dst2 = natives_dir.join("libvulkan.so");
+    if !vk_dst2.exists() && vk_dst.exists() {
+        let _ = std::fs::copy(&vk_dst, &vk_dst2);
     }
     let account = enigma_core::auth::Account::offline(&config.username);
     let gl_lib = match config.renderer.as_str() {
