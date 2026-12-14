@@ -229,7 +229,9 @@ pub fn build(input: BuildInput<'_>) -> Result<LaunchPlan> {
         "-Dfile.encoding=UTF-8".into(),
         "-Dorg.lwjgl.glfw.libname=".to_string() + input.shim_lib_name,
         {
-            let mut value = input.natives_dir.display().to_string();
+            let mut value = format!("{}:{}", input.jre_home.join("lib").display(), input.jre_home.join("lib/server").display());
+            value.push(':');
+            value.push_str(&input.natives_dir.display().to_string());
             if let Some(dir) = &input.app_lib_dir {
                 value.push(':');
                 value.push_str(&dir.display().to_string());
@@ -237,13 +239,16 @@ pub fn build(input: BuildInput<'_>) -> Result<LaunchPlan> {
             format!("-Djava.library.path={value}")
         },
         {
-            let mut value = input.natives_dir.display().to_string();
+            let mut value = format!("{}:{}", input.jre_home.join("lib").display(), input.jre_home.join("lib/server").display());
+            value.push(':');
+            value.push_str(&input.natives_dir.display().to_string());
             if let Some(dir) = &input.app_lib_dir {
                 value.push(':');
                 value.push_str(&dir.display().to_string());
             }
             format!("-Dorg.lwjgl.librarypath={value}")
         },
+        format!("-Dsun.boot.library.path={}:{}", input.jre_home.join("lib").display(), input.jre_home.join("lib/server").display()),
     ]);
     if !input.gl_lib_name.is_empty() {
         jvm_args.push(format!("-Dorg.lwjgl.opengl.libname={}", input.gl_lib_name));

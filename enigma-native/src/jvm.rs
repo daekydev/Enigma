@@ -59,6 +59,16 @@ pub fn redirect_stdout(log_path: &Path) {
 pub fn launch(spec: &JvmSpec) -> Result<(), String> {
     let libjvm = find_libjvm(&spec.jre_home)
         .ok_or_else(|| format!("libjvm.so bulunamadi: {}", spec.jre_home.display()))?;
+    // Make sure the JVM's own native libraries (libnet, libnio, ...) can be
+    // resolved when they are loaded by name.
+    let mut ld_path = format!("{}:{}", spec.jre_home.join("lib").display(), spec.jre_home.join("lib/server").display());
+    if let Ok(existing) = std::env::var("LD_LIBRARY_PATH") {
+        if !existing.is_empty() {
+            ld_path.push(':');
+            ld_path.push_str(&existing);
+        }
+    }
+    unsafe { std::env::set_var("LD_LIBRARY_PATH", &ld_path) };
     log::info!("loading {}", libjvm.display());
 
     let classpath = spec

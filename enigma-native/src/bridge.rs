@@ -436,5 +436,11 @@ fn run_game(
         jvm_args: plan.jvm_args,
         game_args: plan.game_args,
     };
-    jvm::launch(&spec)
+    match jvm::launch(&spec) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = std::fs::write(files.join("crash.txt"), &e);
+            Err(e)
+        }
+    }
 }
