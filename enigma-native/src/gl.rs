@@ -1,6 +1,12 @@
-//! Minimal GLES 2.0/3.0 bindings used by the touch overlay renderer.
+//! Minimal GL bindings for the touch overlay renderer.
+//!
+//! Functions are resolved at run time from the active backend (system GLES or
+//! Mesa/Zink), so the overlay draws on both renderers.
+
+#![allow(non_snake_case, clippy::missing_safety_doc, dead_code)]
 
 use std::ffi::c_void;
+use std::sync::OnceLock;
 
 pub type GLuint = u32;
 pub type GLint = i32;
@@ -31,37 +37,52 @@ pub const GL_FRAGMENT_SHADER: GLenum = 0x8B30;
 pub const GL_COMPILE_STATUS: GLenum = 0x8B81;
 pub const GL_LINK_STATUS: GLenum = 0x8B82;
 
-#[link(name = "GLESv2")]
-extern "C" {
-    pub fn glViewport(x: GLint, y: GLint, w: GLsizei, h: GLsizei);
-    pub fn glClearColor(r: GLfloat, g: GLfloat, b: GLfloat, a: GLfloat);
-    pub fn glClear(mask: GLbitfield);
-    pub fn glEnable(cap: GLenum);
-    pub fn glDisable(cap: GLenum);
-    pub fn glBlendFunc(sfactor: GLenum, dfactor: GLenum);
-    pub fn glBlendFuncSeparate(s: GLenum, d: GLenum, s2: GLenum, d2: GLenum);
-    pub fn glScissor(x: GLint, y: GLint, w: GLsizei, h: GLsizei);
-    pub fn glDepthMask(flag: GLboolean);
-    pub fn glCreateShader(kind: GLenum) -> GLuint;
-    pub fn glShaderSource(shader: GLuint, count: GLsizei, string: *const *const GLchar, len: *const GLint);
-    pub fn glCompileShader(shader: GLuint);
-    pub fn glGetShaderiv(shader: GLuint, pname: GLenum, params: *mut GLint);
-    pub fn glGetShaderInfoLog(shader: GLuint, max: GLsizei, len: *mut GLsizei, log: *mut GLchar);
-    pub fn glCreateProgram() -> GLuint;
-    pub fn glAttachShader(program: GLuint, shader: GLuint);
-    pub fn glLinkProgram(program: GLuint);
-    pub fn glGetProgramiv(program: GLuint, pname: GLenum, params: *mut GLint);
-    pub fn glUseProgram(program: GLuint);
-    pub fn glDeleteShader(shader: GLuint);
-    pub fn glGetUniformLocation(program: GLuint, name: *const GLchar) -> GLint;
-    pub fn glUniform2f(location: GLint, x: GLfloat, y: GLfloat);
-    pub fn glGetAttribLocation(program: GLuint, name: *const GLchar) -> GLint;
-    pub fn glVertexAttribPointer(index: GLuint, size: GLint, kind: GLenum, normalized: GLboolean, stride: GLsizei, pointer: *const c_void);
-    pub fn glEnableVertexAttribArray(index: GLuint);
-    pub fn glDisableVertexAttribArray(index: GLuint);
-    pub fn glGenBuffers(n: GLsizei, buffers: *mut GLuint);
-    pub fn glBindBuffer(target: GLenum, buffer: GLuint);
-    pub fn glBufferData(target: GLenum, size: isize, data: *const c_void, usage: GLenum);
-    pub fn glDrawArrays(mode: GLenum, first: GLint, count: GLsizei);
-    pub fn glGetString(name: GLenum) -> *const GLboolean;
+macro_rules! glfn {
+    ($name:ident ( $($arg:ident : $ty:ty),* ) -> $ret:ty) => {
+        pub unsafe fn $name($($arg: $ty),*) -> $ret {
+            static PTR: OnceLock<usize> = OnceLock::new();
+            let addr = *PTR.get_or_init(|| {
+                crate::egl::gl_proc(concat!(stringify!($name), "\0").as_bytes()) as usize
+            });
+            if addr == 0 {
+                return Default::default();
+            }
+            let f: unsafe extern "C" fn($($ty),*) -> $ret = std::mem::transmute(addr);
+            f($($arg),*)
+        }
+    };
 }
+
+glfn!(glViewport(x: GLint, y: GLint, w: GLsizei, h: GLsizei) -> ());
+glfn!(glClearColor(r: GLfloat, g: GLfloat, b: GLfloat, a: GLfloat) -> ());
+glfn!(glClear(mask: GLbitfield) -> ());
+glfn!(glEnable(cap: GLenum) -> ());
+glfn!(glDisable(cap: GLenum) -> ());
+glfn!(glBlendFunc(sfactor: GLenum, dfactor: GLenum) -> ());
+glfn!(glBlendFuncSeparate(s: GLenum, d: GLenum, s2: GLenum, d2: GLenum) -> ());
+glfn!(glScissor(x: GLint, y: GLint, w: GLsizei, h: GLsizei) -> ());
+glfn!(glDepthMask(flag: GLboolean) -> ());
+glfn!(glCreateShader(kind: GLenum) -> GLuint);
+glfn!(glShaderSource(shader: GLuint, count: GLsizei, string: *const *const GLchar, len: *const GLint) -> ());
+glfn!(glCompileShader(shader: GLuint) -> ());
+glfn!(glGetShaderiv(shader: GLuint, pname: GLenum, params: *mut GLint) -> ());
+glfn!(glGetShaderInfoLog(shader: GLuint, max: GLsizei, len: *mut GLsizei, log: *mut GLchar) -> ());
+glfn!(glCreateProgram() -> GLuint);
+glfn!(glAttachShader(program: GLuint, shader: GLuint) -> ());
+glfn!(glLinkProgram(program: GLuint) -> ());
+glfn!(glGetProgramiv(program: GLuint, pname: GLenum, params: *mut GLint) -> ());
+glfn!(glUseProgram(program: GLuint) -> ());
+glfn!(glDeleteShader(shader: GLuint) -> ());
+glfn!(glGetUniformLocation(program: GLuint, name: *const GLchar) -> GLint);
+glfn!(glUniform2f(location: GLint, x: GLfloat, y: GLfloat) -> ());
+glfn!(glGetAttribLocation(program: GLuint, name: *const GLchar) -> GLint);
+glfn!(glVertexAttribPointer(index: GLuint, size: GLint, kind: GLenum, normalized: GLboolean, stride: GLsizei, pointer: *const c_void) -> ());
+glfn!(glEnableVertexAttribArray(index: GLuint) -> ());
+glfn!(glDisableVertexAttribArray(index: GLuint) -> ());
+glfn!(glGenBuffers(n: GLsizei, buffers: *mut GLuint) -> ());
+glfn!(glBindBuffer(target: GLenum, buffer: GLuint) -> ());
+glfn!(glBufferData(target: GLenum, size: isize, data: *const c_void, usage: GLenum) -> ());
+glfn!(glDrawArrays(mode: GLenum, first: GLint, count: GLsizei) -> ());
+glfn!(glGenVertexArrays(n: GLsizei, arrays: *mut GLuint) -> ());
+glfn!(glBindVertexArray(array: GLuint) -> ());
+glfn!(glGetString(name: GLenum) -> *const GLboolean);

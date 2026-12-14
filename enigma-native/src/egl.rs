@@ -1,29 +1,29 @@
-//! EGL + GLES binding and the Android surface that Minecraft draws into.
+//! EGL + GLES/OpenGL surface and context management.
+//!
+//! Two backends exist:
+//!
+//! * `gles` – the system `libEGL.so` gives an OpenGL ES 3.x context. Fast, but
+//!   it only speaks GLES, and modern Minecraft asks for desktop OpenGL.
+//! * `zink` – Mesa's `libEGL_mesa.so` gives a desktop OpenGL context on top of
+//!   Vulkan (`zink_dri.so`). It lives in `files/natives` and is loaded with
+//!   `dlopen`, so the APK needs no extra native link.
 //!
 //! The EGL display, config and context are created once and kept for the whole
 //! process life. Only the window surface belongs to the Android view, so a
-//! screen rotation or a background/foreground cycle replaces the surface but
-//! keeps the context that the game thread already made current. Destroying a
-//! context that a running thread still uses is what made Android abort with
-//! "pthread_mutex_lock called on a destroyed mutex".
-//!
-//! A task never becomes current by accident: the GL function shim calls
-//! [`ensure_current`] before every forwarded entry point, and [`make_current`]
-//! falls back to a 1x1 pbuffer while the Android view has no surface. Minecraft
-//! asks for GL capabilities before its window is shown, and a missing context
-//! there is a fatal `There is no OpenGL context current` error.
+//! screen rotation replaces the surface but keeps the context. A 1x1 pbuffer
+//! is current while the view has no surface, because Minecraft asks for GL
+//! capabilities before its window appears.
 
-use std::cell::Cell;
-use std::ffi::{c_char, c_void};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::ffi::{c_char, c_void, CString};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-pub const EGL_SUCCESS: i32 = 0x3000;
 pub const EGL_NONE: i32 = 0x3038;
 pub const EGL_RENDERABLE_TYPE: i32 = 0x3040;
 pub const EGL_OPENGL_ES2_BIT: i32 = 0x0004;
 pub const EGL_OPENGL_ES3_BIT: i32 = 0x0040;
+pub const EGL_OPENGL_BIT: i32 = 0x0008;
 pub const EGL_SURFACE_TYPE: i32 = 0x3033;
 pub const EGL_WINDOW_BIT: i32 = 0x0004;
 pub const EGL_PBUFFER_BIT: i32 = 0x0001;
@@ -33,9 +33,13 @@ pub const EGL_BLUE_SIZE: i32 = 0x3022;
 pub const EGL_ALPHA_SIZE: i32 = 0x3021;
 pub const EGL_DEPTH_SIZE: i32 = 0x3025;
 pub const EGL_STENCIL_SIZE: i32 = 0x3026;
-pub const EGL_NATIVE_VISUAL_ID: i32 = 0x302e;
 pub const EGL_CONTEXT_CLIENT_VERSION: i32 = 0x3098;
 pub const EGL_OPENGL_ES_API: u32 = 0x30A0;
+pub const EGL_OPENGL_API: u32 = 0x30A2;
+pub const EGL_CONTEXT_MAJOR_VERSION: i32 = 0x3098;
+pub const EGL_CONTEXT_MINOR_VERSION: i32 = 0x30FB;
+pub const EGL_CONTEXT_OPENGL_PROFILE_MASK: i32 = 0x30FD;
+pub const EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT: i32 = 0x0001;
 pub const EGL_WIDTH: i32 = 0x3057;
 pub const EGL_HEIGHT: i32 = 0x3056;
 
@@ -44,6 +48,7 @@ pub type EGLConfig = *mut c_void;
 pub type EGLSurface = *mut c_void;
 pub type EGLContext = *mut c_void;
 type EGLint = i32;
+type ProcAddr = unsafe extern "C" fn(*const c_char) -> *mut c_void;
 
 #[link(name = "EGL")]
 extern "C" {
@@ -57,7 +62,6 @@ extern "C" {
     fn eglGetCurrentContext() -> EGLContext;
     fn eglSwapBuffers(dpy: EGLDisplay, surface: EGLSurface) -> u32;
     fn eglSwapInterval(dpy: EGLDisplay, interval: EGLint) -> u32;
-    fn eglQuerySurface(dpy: EGLDisplay, surface: EGLSurface, attrib: EGLint, value: *mut EGLint) -> u32;
     fn eglBindAPI(api: u32) -> u32;
     fn eglGetProcAddress(name: *const c_char) -> *mut c_void;
     fn eglDestroySurface(dpy: EGLDisplay, surface: EGLSurface) -> u32;
@@ -72,6 +76,238 @@ extern "C" {
     fn ANativeWindow_release(window: *mut c_void);
     fn ANativeWindow_getWidth(window: *mut c_void) -> i32;
     fn ANativeWindow_getHeight(window: *mut c_void) -> i32;
+}
+
+/// The EGL entry points of the selected backend.
+struct EglApi {
+    get_display: unsafe extern "C" fn(*mut c_void) -> EGLDisplay,
+    initialize: unsafe extern "C" fn(EGLDisplay, *mut EGLint, *mut EGLint) -> u32,
+    choose_config: unsafe extern "C" fn(EGLDisplay, *const EGLint, *mut EGLConfig, EGLint, *mut EGLint) -> u32,
+    create_window_surface: unsafe extern "C" fn(EGLDisplay, EGLConfig, *mut c_void, *const EGLint) -> EGLSurface,
+    create_pbuffer_surface: unsafe extern "C" fn(EGLDisplay, EGLConfig, *const EGLint) -> EGLSurface,
+    create_context: unsafe extern "C" fn(EGLDisplay, EGLConfig, EGLContext, *const EGLint) -> EGLContext,
+    make_current: unsafe extern "C" fn(EGLDisplay, EGLSurface, EGLSurface, EGLContext) -> u32,
+    get_current_context: unsafe extern "C" fn() -> EGLContext,
+    swap_buffers: unsafe extern "C" fn(EGLDisplay, EGLSurface) -> u32,
+    swap_interval: unsafe extern "C" fn(EGLDisplay, EGLint) -> u32,
+    bind_api: unsafe extern "C" fn(u32) -> u32,
+    get_proc_address: ProcAddr,
+    destroy_surface: unsafe extern "C" fn(EGLDisplay, EGLSurface) -> u32,
+    destroy_context: unsafe extern "C" fn(EGLDisplay, EGLContext) -> u32,
+    terminate: unsafe extern "C" fn(EGLDisplay) -> u32,
+    get_error: unsafe extern "C" fn() -> EGLint,
+}
+
+static API: OnceLock<EglApi> = OnceLock::new();
+static MESA_HANDLE: OnceLock<usize> = OnceLock::new();
+static GLES_HANDLE: OnceLock<usize> = OnceLock::new();
+static DESKTOP: AtomicBool = AtomicBool::new(false);
+
+/// Renderer the player picked in the launcher, e.g. `gles` or `zink`.
+static RENDERER: Mutex<String> = Mutex::new(String::new());
+
+pub fn set_renderer(name: &str) {
+    if let Ok(mut value) = RENDERER.lock() {
+        value.clear();
+        value.push_str(name);
+    }
+    log::info!("renderer secildi: {name}");
+}
+
+pub fn renderer() -> String {
+    RENDERER
+        .lock()
+        .map(|value| value.clone())
+        .unwrap_or_default()
+}
+
+/// True when the current backend speaks desktop OpenGL (Zink).
+pub fn is_desktop() -> bool {
+    DESKTOP.load(Ordering::Relaxed)
+}
+
+/// True when `zink` was chosen and this build can use it.
+fn zink_wanted() -> bool {
+    cfg!(target_arch = "aarch64") && renderer() == "zink"
+}
+
+fn setenv(key: &str, value: &str) {
+    if let (Ok(k), Ok(v)) = (CString::new(key), CString::new(value)) {
+        unsafe {
+            libc::setenv(k.as_ptr(), v.as_ptr(), 1);
+        }
+    }
+}
+
+unsafe fn dlopen(path: &str, global: bool) -> usize {
+    let Ok(name) = CString::new(path) else {
+        return 0;
+    };
+    let flags = libc::RTLD_NOW | if global { libc::RTLD_GLOBAL } else { libc::RTLD_LOCAL };
+    libc::dlopen(name.as_ptr(), flags) as usize
+}
+
+unsafe fn sym(handle: usize, name: &str) -> usize {
+    let Ok(c_name) = CString::new(name) else {
+        return 0;
+    };
+    libc::dlsym(handle as *mut c_void, c_name.as_ptr()) as usize
+}
+
+fn system_api() -> EglApi {
+    EglApi {
+        get_display: eglGetDisplay,
+        initialize: eglInitialize,
+        choose_config: eglChooseConfig,
+        create_window_surface: eglCreateWindowSurface,
+        create_pbuffer_surface: eglCreatePbufferSurface,
+        create_context: eglCreateContext,
+        make_current: eglMakeCurrent,
+        get_current_context: eglGetCurrentContext,
+        swap_buffers: eglSwapBuffers,
+        swap_interval: eglSwapInterval,
+        bind_api: eglBindAPI,
+        get_proc_address: eglGetProcAddress,
+        destroy_surface: eglDestroySurface,
+        destroy_context: eglDestroyContext,
+        terminate: eglTerminate,
+        get_error: eglGetError,
+    }
+}
+
+/// Loads Mesa's EGL and Gallium (zink) from the extracted `natives` folder.
+/// Waits a little, because the surface can arrive while the launcher is still
+/// copying the APK assets.
+unsafe fn mesa_api() -> Option<EglApi> {
+    let dir = crate::app()?.files_dir.join("natives");
+    let egl_path = dir.join("libEGL_mesa.so");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !egl_path.is_file() {
+        if Instant::now() >= deadline {
+            log::error!("zink: {} bulunamadi", egl_path.display());
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Mesa reads these before its first EGL call.
+    let dir_text = dir.display().to_string();
+    setenv("LIBGL_DRIVERS_PATH", &dir_text);
+    setenv("GALLIUM_DRIVER", "zink");
+    setenv("MESA_LOADER_DRIVER_OVERRIDE", "zink");
+    setenv("MESA_GL_VERSION_OVERRIDE", "4.6");
+    setenv("MESA_GLSL_VERSION_OVERRIDE", "460");
+    setenv("MESA_ANDROID_NO_KMS_SWRAST", "1");
+    let cache = crate::app()?.files_dir.join("cache/mesa");
+    let _ = std::fs::create_dir_all(&cache);
+    setenv("MESA_GLSL_CACHE_DIR", &cache.display().to_string());
+
+    // Dependencies of libEGL_mesa.so live next to it. Android's linker does not
+    // search our files folder for NEEDED entries, so load them ourselves.
+    dlopen("libc++_shared.so", true);
+    for dep in ["libcutils.so", "libglapi.so"] {
+        let path = dir.join(dep);
+        if dlopen(&path.display().to_string(), true) == 0 {
+            log::error!("zink: {dep} yuklenemedi");
+        }
+    }
+    // Zink talks to Vulkan through the system loader.
+    let mut vulkan = 0;
+    for path in ["/system/lib64/libvulkan.so", "/system/lib/libvulkan.so", "libvulkan.so"] {
+        vulkan = dlopen(path, true);
+        if vulkan != 0 {
+            log::info!("zink: vulkan yuklendi ({path})");
+            break;
+        }
+    }
+    if vulkan == 0 {
+        log::error!("zink: Vulkan yukleyicisi bulunamadi");
+    }
+    let handle = dlopen(&egl_path.display().to_string(), true);
+    if handle == 0 {
+        log::error!("zink: libEGL_mesa.so yuklenemedi");
+        return None;
+    }
+    // Preload the Gallium driver so Mesa finds it by name.
+    let driver = dir.join("libzink_dri.so");
+    if dlopen(&driver.display().to_string(), true) == 0 {
+        log::error!("zink: libzink_dri.so yuklenemedi");
+    }
+    let _ = MESA_HANDLE.set(handle);
+    let missing = |name: &str, addr: usize| {
+        if addr == 0 {
+            log::error!("zink: {name} sembolu yok");
+        }
+        addr
+    };
+    let get_display = missing("eglGetDisplay", sym(handle, "eglGetDisplay"));
+    let initialize = missing("eglInitialize", sym(handle, "eglInitialize"));
+    let choose_config = missing("eglChooseConfig", sym(handle, "eglChooseConfig"));
+    let create_window_surface = missing("eglCreateWindowSurface", sym(handle, "eglCreateWindowSurface"));
+    let create_pbuffer_surface = missing("eglCreatePbufferSurface", sym(handle, "eglCreatePbufferSurface"));
+    let create_context = missing("eglCreateContext", sym(handle, "eglCreateContext"));
+    let make_current = missing("eglMakeCurrent", sym(handle, "eglMakeCurrent"));
+    let get_current_context = missing("eglGetCurrentContext", sym(handle, "eglGetCurrentContext"));
+    let swap_buffers = missing("eglSwapBuffers", sym(handle, "eglSwapBuffers"));
+    let swap_interval = missing("eglSwapInterval", sym(handle, "eglSwapInterval"));
+    let bind_api = missing("eglBindAPI", sym(handle, "eglBindAPI"));
+    let get_proc_address = missing("eglGetProcAddress", sym(handle, "eglGetProcAddress"));
+    let destroy_surface = missing("eglDestroySurface", sym(handle, "eglDestroySurface"));
+    let destroy_context = missing("eglDestroyContext", sym(handle, "eglDestroyContext"));
+    let terminate = missing("eglTerminate", sym(handle, "eglTerminate"));
+    let get_error = missing("eglGetError", sym(handle, "eglGetError"));
+    if get_display == 0
+        || initialize == 0
+        || choose_config == 0
+        || create_window_surface == 0
+        || create_context == 0
+        || make_current == 0
+        || get_current_context == 0
+        || swap_buffers == 0
+        || get_proc_address == 0
+    {
+        return None;
+    }
+    DESKTOP.store(true, Ordering::Relaxed);
+    log::info!("zink: Mesa EGL hazir ({})", dir.display());
+    Some(EglApi {
+        get_display: std::mem::transmute(get_display),
+        initialize: std::mem::transmute(initialize),
+        choose_config: std::mem::transmute(choose_config),
+        create_window_surface: std::mem::transmute(create_window_surface),
+        create_pbuffer_surface: std::mem::transmute(create_pbuffer_surface),
+        create_context: std::mem::transmute(create_context),
+        make_current: std::mem::transmute(make_current),
+        get_current_context: std::mem::transmute(get_current_context),
+        swap_buffers: std::mem::transmute(swap_buffers),
+        swap_interval: std::mem::transmute(swap_interval),
+        bind_api: std::mem::transmute(bind_api),
+        get_proc_address: std::mem::transmute(get_proc_address),
+        destroy_surface: std::mem::transmute(destroy_surface),
+        destroy_context: std::mem::transmute(destroy_context),
+        terminate: std::mem::transmute(terminate),
+        get_error: std::mem::transmute(get_error),
+    })
+}
+
+fn api() -> &'static EglApi {
+    API.get_or_init(|| unsafe {
+        if zink_wanted() {
+            match mesa_api() {
+                Some(api) => return api,
+                None => {
+                    log::error!("zink baslatilamadi, sistem EGL (GLES) kullanilacak");
+                    DESKTOP.store(false, Ordering::Relaxed);
+                }
+            }
+        }
+        system_api()
+    })
+}
+
+/// Forces backend selection before the JVM starts, so the LWJGL library name
+/// matches the context that will be created.
+pub fn ensure_backend() {
+    let _ = api();
 }
 
 /// A window surface plus the native window that owns it. Replaced on rotation.
@@ -107,7 +343,7 @@ static GENERATION: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
     /// Surface generation this thread bound last. 0 means "nothing bound".
-    static BOUND: Cell<u64> = const { Cell::new(0) };
+    static BOUND: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn core() -> &'static Mutex<Core> {
@@ -133,24 +369,31 @@ unsafe fn ensure_core(c: &mut Core) -> bool {
     if !c.context.is_null() && !c.display.is_null() {
         return true;
     }
-    let display = eglGetDisplay(std::ptr::null_mut());
+    let egl = api();
+    let desktop = is_desktop();
+    let display = (egl.get_display)(std::ptr::null_mut());
     if display.is_null() {
         log::error!("eglGetDisplay failed");
         return false;
     }
     let mut major = 0;
     let mut minor = 0;
-    if eglInitialize(display, &mut major, &mut minor) != 1 {
-        log::error!("eglInitialize failed: {:#x}", eglGetError());
+    if (egl.initialize)(display, &mut major, &mut minor) != 1 {
+        log::error!("eglInitialize failed: {:#x}", (egl.get_error)());
         return false;
     }
     // Ask for a config that can back both the window and the fallback pbuffer.
+    let renderable = if desktop {
+        EGL_OPENGL_BIT
+    } else {
+        EGL_OPENGL_ES3_BIT | EGL_OPENGL_ES2_BIT
+    };
     let mut surface_types = [EGL_WINDOW_BIT | EGL_PBUFFER_BIT, EGL_WINDOW_BIT];
     let mut config: EGLConfig = std::ptr::null_mut();
     for bits in surface_types.iter_mut() {
         let configs_attr = [
             EGL_RENDERABLE_TYPE,
-            EGL_OPENGL_ES3_BIT | EGL_OPENGL_ES2_BIT,
+            renderable,
             EGL_SURFACE_TYPE,
             *bits,
             EGL_RED_SIZE,
@@ -168,7 +411,7 @@ unsafe fn ensure_core(c: &mut Core) -> bool {
             EGL_NONE,
         ];
         let mut count = 0;
-        if eglChooseConfig(display, configs_attr.as_ptr(), &mut config, 1, &mut count) == 1
+        if (egl.choose_config)(display, configs_attr.as_ptr(), &mut config, 1, &mut count) == 1
             && count > 0
         {
             break;
@@ -176,36 +419,62 @@ unsafe fn ensure_core(c: &mut Core) -> bool {
         log::warn!(
             "eglChooseConfig with surface bits {:#x} failed: {:#x}",
             *bits,
-            eglGetError()
+            (egl.get_error)()
         );
     }
     if config.is_null() {
         log::error!("no EGL config found");
         return false;
     }
-    eglBindAPI(EGL_OPENGL_ES_API);
-    let ctx_attr = [EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE];
-    let mut context = eglCreateContext(display, config, std::ptr::null_mut(), ctx_attr.as_ptr());
-    if context.is_null() {
-        let ctx_attr = [EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE];
-        context = eglCreateContext(display, config, std::ptr::null_mut(), ctx_attr.as_ptr());
+    let mut context = std::ptr::null_mut();
+    if desktop {
+        (egl.bind_api)(EGL_OPENGL_API);
+        let core_profile = [
+            EGL_CONTEXT_MAJOR_VERSION,
+            3,
+            EGL_CONTEXT_MINOR_VERSION,
+            2,
+            EGL_CONTEXT_OPENGL_PROFILE_MASK,
+            EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
+            EGL_NONE,
+        ];
+        context = (egl.create_context)(display, config, std::ptr::null_mut(), core_profile.as_ptr());
+        if context.is_null() {
+            let plain = [
+                EGL_CONTEXT_MAJOR_VERSION,
+                3,
+                EGL_CONTEXT_MINOR_VERSION,
+                2,
+                EGL_NONE,
+            ];
+            context = (egl.create_context)(display, config, std::ptr::null_mut(), plain.as_ptr());
+        }
+        if context.is_null() {
+            log::error!(
+                "zink: OpenGL context olusturulamadi (Vulkan calisiyor mu?): {:#x}",
+                (egl.get_error)()
+            );
+            return false;
+        }
+    } else {
+        (egl.bind_api)(EGL_OPENGL_ES_API);
+        let ctx_attr = [EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE];
+        context = (egl.create_context)(display, config, std::ptr::null_mut(), ctx_attr.as_ptr());
+        if context.is_null() {
+            let ctx_attr = [EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE];
+            context = (egl.create_context)(display, config, std::ptr::null_mut(), ctx_attr.as_ptr());
+        }
     }
     if context.is_null() {
-        log::error!("eglCreateContext failed: {:#x}", eglGetError());
+        log::error!("eglCreateContext failed: {:#x}", (egl.get_error)());
         return false;
     }
-    let pbuffer_attr = [
-        EGL_WIDTH,
-        1,
-        EGL_HEIGHT,
-        1,
-        EGL_NONE,
-    ];
-    let pbuffer = eglCreatePbufferSurface(display, config, pbuffer_attr.as_ptr());
+    let pbuffer_attr = [EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE];
+    let pbuffer = (egl.create_pbuffer_surface)(display, config, pbuffer_attr.as_ptr());
     if pbuffer.is_null() {
         log::warn!(
-            "eglCreatePbufferSurface failed: {:#x} (the game needs a view surface before GL works)",
-            eglGetError()
+            "eglCreatePbufferSurface failed: {:#x} (a view surface is needed before GL works)",
+            (egl.get_error)()
         );
     }
     c.display = display;
@@ -213,7 +482,10 @@ unsafe fn ensure_core(c: &mut Core) -> bool {
     c.context = context;
     c.pbuffer = pbuffer;
     CONTEXT_ADDR.store(context as usize, Ordering::Relaxed);
-    log::info!("EGL context ready (EGL {major}.{minor})");
+    log::info!(
+        "EGL context ready ({} backend, EGL {major}.{minor})",
+        if desktop { "zink/OpenGL" } else { "GLES" }
+    );
     true
 }
 
@@ -236,13 +508,14 @@ pub unsafe fn init_window(window: *mut c_void) -> bool {
         ANativeWindow_release(window);
         return false;
     }
+    let egl = api();
     // Drop the previous surface (rotation, resume after background).
     if let Some(old) = c.surface.take() {
         release_surface(&c, old);
     }
-    let surface = eglCreateWindowSurface(c.display, c.config, window, std::ptr::null());
+    let surface = (egl.create_window_surface)(c.display, c.config, window, std::ptr::null());
     if surface.is_null() {
-        log::error!("eglCreateWindowSurface failed: {:#x}", eglGetError());
+        log::error!("eglCreateWindowSurface failed: {:#x}", (egl.get_error)());
         ANativeWindow_release(window);
         return false;
     }
@@ -259,8 +532,6 @@ pub unsafe fn init_window(window: *mut c_void) -> bool {
     drop(c);
     log::info!("EGL surface ready {width}x{height}");
     if wanted {
-        // The game already uses GL: take the context on this thread so the
-        // first frame after the switch has one.
         let _ = make_current();
     }
     true
@@ -268,12 +539,18 @@ pub unsafe fn init_window(window: *mut c_void) -> bool {
 
 /// Unbinds and destroys one surface. Must be called with the lock held.
 unsafe fn release_surface(c: &Core, old: WindowSurface) {
-    if eglGetCurrentContext() == c.context {
+    let egl = api();
+    if (egl.get_current_context)() == c.context {
         // Only this thread can release its own binding.
-        eglMakeCurrent(c.display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        (egl.make_current)(
+            c.display,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
     }
-    if eglDestroySurface(c.display, old.surface) != 1 {
-        log::warn!("eglDestroySurface failed: {:#x}", eglGetError());
+    if (egl.destroy_surface)(c.display, old.surface) != 1 {
+        log::warn!("eglDestroySurface failed: {:#x}", (egl.get_error)());
     }
     ANativeWindow_release(old.window);
 }
@@ -311,6 +588,7 @@ pub unsafe fn make_current() -> bool {
     if c.context.is_null() {
         return false;
     }
+    let egl = api();
     c.wanted = true;
     let target = c
         .surface
@@ -322,14 +600,14 @@ pub unsafe fn make_current() -> bool {
         return false;
     }
     let gen = generation();
-    if BOUND.with(|b| b.get()) == gen && eglGetCurrentContext() == c.context {
+    if BOUND.with(|b| b.get()) == gen && (egl.get_current_context)() == c.context {
         return true;
     }
-    if eglMakeCurrent(c.display, target, target, c.context) == 1 {
+    if (egl.make_current)(c.display, target, target, c.context) == 1 {
         BOUND.with(|b| b.set(gen));
         true
     } else {
-        log::error!("eglMakeCurrent failed: {:#x}", eglGetError());
+        log::error!("eglMakeCurrent failed: {:#x}", (egl.get_error)());
         false
     }
 }
@@ -341,7 +619,7 @@ pub unsafe fn ensure_current() -> bool {
     let ctx = CONTEXT_ADDR.load(Ordering::Relaxed);
     if ctx != 0
         && BOUND.with(|b| b.get()) == generation()
-        && eglGetCurrentContext() as usize == ctx
+        && (api().get_current_context)() as usize == ctx
     {
         return true;
     }
@@ -351,14 +629,14 @@ pub unsafe fn ensure_current() -> bool {
 pub unsafe fn swap_buffers() {
     let c = core().lock().unwrap();
     if let Some(s) = c.surface.as_ref() {
-        eglSwapBuffers(c.display, s.surface);
+        (api().swap_buffers)(c.display, s.surface);
     }
 }
 
 pub unsafe fn set_swap_interval(interval: i32) {
     let c = core().lock().unwrap();
-    if let Some(s) = c.surface.as_ref() {
-        eglSwapInterval(c.display, interval);
+    if c.surface.is_some() {
+        (api().swap_interval)(c.display, interval);
     }
 }
 
@@ -376,30 +654,56 @@ pub unsafe fn destroy() {
 /// Full teardown, used only when the process is done with the game.
 pub unsafe fn shutdown() {
     let mut c = core().lock().unwrap();
+    let egl = api();
     if let Some(old) = c.surface.take() {
         release_surface(&c, old);
     }
     if !c.pbuffer.is_null() {
-        eglDestroySurface(c.display, c.pbuffer);
+        (egl.destroy_surface)(c.display, c.pbuffer);
         c.pbuffer = std::ptr::null_mut();
     }
     if !c.context.is_null() {
-        eglDestroyContext(c.display, c.context);
+        (egl.destroy_context)(c.display, c.context);
         c.context = std::ptr::null_mut();
         CONTEXT_ADDR.store(0, Ordering::Relaxed);
     }
     if !c.display.is_null() {
-        eglTerminate(c.display);
+        (egl.terminate)(c.display);
         c.display = std::ptr::null_mut();
     }
     c.wanted = false;
 }
 
-/// Resolves a GL/EGL entry point through the driver.
+unsafe fn gles_handle() -> usize {
+    *GLES_HANDLE.get_or_init(|| dlopen("libGLESv2.so", true))
+}
+
+/// Resolves a GL/EGL entry point through the selected backend.
 pub unsafe fn proc_addr(name: *const c_char) -> *mut c_void {
-    let addr = eglGetProcAddress(name);
+    if name.is_null() {
+        return std::ptr::null_mut();
+    }
+    let addr = (api().get_proc_address)(name);
     if !addr.is_null() {
         return addr;
     }
+    if is_desktop() {
+        if let Some(handle) = MESA_HANDLE.get() {
+            let addr = libc::dlsym(*handle as *mut c_void, name);
+            if !addr.is_null() {
+                return addr;
+            }
+        }
+    } else {
+        let addr = libc::dlsym(gles_handle() as *mut c_void, name);
+        if !addr.is_null() {
+            return addr;
+        }
+    }
     libc::dlsym(libc::RTLD_DEFAULT, name)
+}
+
+/// Resolves a GL function for the overlay renderer. `name` must end with a NUL.
+pub unsafe fn gl_proc(name: &[u8]) -> *mut c_void {
+    proc_addr(name.as_ptr() as *const c_char)
 }

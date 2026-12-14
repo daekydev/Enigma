@@ -75,6 +75,16 @@ pub extern "system" fn Java_dev_enigma_launcher_Native_nativeInit(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_dev_enigma_launcher_Native_nativeSetRenderer(
+    env: JNIEnv,
+    _class: JClass,
+    renderer: JString,
+) {
+    let name = unsafe { read_string(&env, &renderer) }.unwrap_or_else(|| "gles".to_string());
+    crate::egl::set_renderer(&name);
+}
+
+#[no_mangle]
 pub extern "system" fn Java_dev_enigma_launcher_Native_nativeSetSurface(
     env: JNIEnv,
     _class: JClass,
@@ -524,10 +534,20 @@ fn run_game(
         }
     }
     let account = enigma_core::auth::Account::offline(&config.username);
+    // Pick the GL backend before the JVM starts, so LWJGL loads the library
+    // that matches the context we will create.
+    crate::egl::set_renderer(&config.renderer);
+    if config.renderer == "zink" {
+        crate::egl::ensure_backend();
+    }
     let gl_lib = match config.renderer.as_str() {
         "gl4es" => "libgl4es.so",
+        // Zink: LWJGL takes every GL function from Mesa's EGL, which is also
+        // the library that created the desktop context.
+        "zink" if crate::egl::is_desktop() => "libEGL_mesa.so",
         _ => "libenigma.so",
     };
+    log::info!("renderer={} gl_lib={gl_lib}", config.renderer);
     let plan = enigma_core::launch::build(enigma_core::launch::BuildInput {
         version: &prepared.details,
         dirs: &prepared.dirs,

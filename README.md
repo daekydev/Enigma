@@ -171,10 +171,11 @@ hotbar, sag ustte perspektif (F5) ve ESC.
 
 1. **LWJGL native'lari**: Android icin derlenmis `liblwjgl.so` gerekir. Bu
    depoda uretilmez, CI degiskeni ile eklenir.
-2. **Masaustu GL cevirisi**: Minecraft 1.17+ GL 3.2 ister. `glshim.rs` GLES'e
-   yonlendirir ve eksik masaustu fonksiyonlarini bos gecirir; tam calisma icin
-   gl4es veya ANGLE baglanmali. `renderer = gl4es` secenegi `libgl4es.so`'yu
-   arar.
+2. **Masaustu GL cevirisi**: Minecraft 1.17+ GL 3.2 ister. `renderer = zink`
+   Mesa'nin `libEGL_mesa.so` + `libzink_dri.so` dosyalarini kullanir ve Vulkan
+   uzerinden masaustu OpenGL verir (CI arm64 surumunu APK'ya paketler). Zink
+   yuklenemezse veya cihazda Vulkan yoksa `gles` yoluna donulur. `renderer =
+   gl4es` secenegi `libgl4es.so`'yu arar; bu dosya depoda yoktur.
 3. **Ses**: OpenAL stub sessizdir. AAudio'ya baglanmasi gerekir.
 4. **Microsoft hesabi**: sadece cevrimdisi hesap var.
 5. **Forge/NeoForge**: yuklenmiyor. Bu yukleyiciler kurulum jar'ini calistirip

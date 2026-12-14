@@ -22,12 +22,14 @@ struct Renderer {
     attr_color: i32,
     uniform_res: i32,
     vbo: u32,
+    /// Core desktop GL refuses to draw without a bound vertex array.
+    vao: u32,
     ready: bool,
 }
 
 static RENDERER: OnceLock<Renderer> = OnceLock::new();
 
-const VERTEX_SHADER: &str = concat!(
+const VERTEX_SHADER_ES: &str = concat!(
     "attribute vec2 a_pos;\n",
     "attribute vec4 a_color;\n",
     "uniform vec2 u_res;\n",
@@ -39,10 +41,31 @@ const VERTEX_SHADER: &str = concat!(
     "}\n"
 );
 
-const FRAGMENT_SHADER: &str = concat!(
+const FRAGMENT_SHADER_ES: &str = concat!(
     "precision mediump float;\n",
     "varying vec4 v_color;\n",
     "void main() { gl_FragColor = v_color; }\n"
+);
+
+// Desktop GLSL 1.50, used by the Zink (OpenGL core) backend.
+const VERTEX_SHADER_GL: &str = concat!(
+    "#version 150\n",
+    "in vec2 a_pos;\n",
+    "in vec4 a_color;\n",
+    "uniform vec2 u_res;\n",
+    "out vec4 v_color;\n",
+    "void main() {\n",
+    "  vec2 ndc = vec2(a_pos.x / u_res.x * 2.0 - 1.0, 1.0 - a_pos.y / u_res.y * 2.0);\n",
+    "  gl_Position = vec4(ndc, 0.0, 1.0);\n",
+    "  v_color = a_color;\n",
+    "}\n"
+);
+
+const FRAGMENT_SHADER_GL: &str = concat!(
+    "#version 150\n",
+    "in vec4 v_color;\n",
+    "out vec4 frag_color;\n",
+    "void main() { frag_color = v_color; }\n"
 );
 
 fn renderer() -> &'static Renderer {
@@ -69,8 +92,15 @@ unsafe fn compile(kind: u32, source: &str) -> u32 {
 }
 
 unsafe fn build() -> Renderer {
-    let vs = compile(GL_VERTEX_SHADER, VERTEX_SHADER);
-    let fs = compile(GL_FRAGMENT_SHADER, FRAGMENT_SHADER);
+    let desktop = crate::egl::is_desktop();
+    let vs = compile(
+        GL_VERTEX_SHADER,
+        if desktop { VERTEX_SHADER_GL } else { VERTEX_SHADER_ES },
+    );
+    let fs = compile(
+        GL_FRAGMENT_SHADER,
+        if desktop { FRAGMENT_SHADER_GL } else { FRAGMENT_SHADER_ES },
+    );
     let program = glCreateProgram();
     glAttachShader(program, vs);
     glAttachShader(program, fs);
@@ -90,12 +120,18 @@ unsafe fn build() -> Renderer {
     let uniform_res = glGetUniformLocation(program, name_res.as_ptr() as *const GLchar);
     let mut vbo = 0;
     glGenBuffers(1, &mut vbo);
+    let mut vao = 0;
+    glGenVertexArrays(1, &mut vao);
+    if vao != 0 {
+        glBindVertexArray(vao);
+    }
     Renderer {
         program,
         attr_pos,
         attr_color,
         uniform_res,
         vbo,
+        vao,
         ready: ok != 0 && vbo != 0,
     }
 }
@@ -279,6 +315,9 @@ unsafe fn draw_mesh(r: &Renderer, mesh: &Mesh, width: i32, height: i32) {
         return;
     }
     glUseProgram(r.program);
+    if r.vao != 0 {
+        glBindVertexArray(r.vao);
+    }
     glBindBuffer(GL_ARRAY_BUFFER, r.vbo);
     glBufferData(
         GL_ARRAY_BUFFER,

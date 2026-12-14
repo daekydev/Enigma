@@ -299,7 +299,7 @@ class MainActivity : Activity() {
         column.addView(downloadButton)
 
         column.addView(text("Görüntüleyici (renderer)"))
-        rendererSpinner = spinner(listOf("gles", "gl4es"))
+        rendererSpinner = spinner(listOf("gles", "gl4es", "zink"))
         column.addView(rendererSpinner)
 
         ramLabel = text("RAM: 2048 MB")
@@ -550,6 +550,9 @@ class MainActivity : Activity() {
         }
         beginWork("Oyun hazırlanıyor")
         Native.nativeSetControls(0.6f + scaleSeek.progress * 0.1f, 0.55f)
+        // The native side must know the renderer before the game view creates
+        // its EGL context, so it can load Mesa (zink) or the system GLES driver.
+        Native.nativeSetRenderer(rendererSpinner.selectedItem?.toString() ?: "gles")
         showGame()
         val config = configJson()
         val jreHome = JavaRuntime.jreDir(this).absolutePath

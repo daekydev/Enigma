@@ -121,6 +121,23 @@ jobs:
           "$TOOLCHAIN/x86_64-linux-android26-clang" -shared -fPIC -o /tmp/liblwjgl_tinyfd_x86.so "$STUB_SRC" 2>/dev/null || true
           ls android/app/src/main/assets/natives
 
+      - name: Bundle Mesa Zink (desktop OpenGL)
+        run: |
+          set -e
+          # Mesa 23.0.4 + Kopper Zink for arm64. The launcher dlopens
+          # libEGL_mesa.so and asks it for a desktop OpenGL context; zink_dri
+          # turns the GL calls into Vulkan through the system loader.
+          ZINK_URL="https://github.com/feeldev12/nerion-android-renderer/releases/download/renderer-zink-kopper/renderer-zink-kopper-arm64-v8a.tar.xz"
+          ZINK_SHA256="706abef17ba696ab0dc4bc9c34b5016eaa4a4a7d2600d69c131fd0227ef82bdd"
+          curl -fL "$ZINK_URL" -o /tmp/zink.tar.xz
+          echo "$ZINK_SHA256  /tmp/zink.tar.xz" | sha256sum -c -
+          mkdir -p /tmp/zink
+          tar -xJf /tmp/zink.tar.xz -C /tmp/zink
+          for lib in libEGL_mesa.so libglapi.so libcutils.so libzink_dri.so; do
+            cp "/tmp/zink/zink/$lib" android/app/src/main/assets/natives/
+          done
+          ls -l android/app/src/main/assets/natives/lib*mesa* android/app/src/main/assets/natives/libzink*
+
       - name: Gradle
         uses: gradle/actions/setup-gradle@v3
         with:

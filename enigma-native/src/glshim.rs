@@ -168,12 +168,13 @@ pub fn available(name: &str) -> bool {
     unsafe { resolve(name) != 0 }
 }
 
-/// Logs the GL strings once, useful when a device driver is odd.
+/// Logs the GL strings once, useful when a device driver is odd. Uses the
+/// backend-aware lookup, so it also works with Zink.
 pub fn log_driver_info() {
     unsafe {
-        let vendor = glGetString(0x1F00);
-        let renderer = glGetString(0x1F01);
-        let version = glGetString(0x1F02);
+        let vendor = crate::gl::glGetString(0x1F00);
+        let renderer = crate::gl::glGetString(0x1F01);
+        let version = crate::gl::glGetString(0x1F02);
         let to_string = |p: *const u8| {
             if p.is_null() {
                 "?".to_string()

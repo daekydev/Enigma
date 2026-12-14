@@ -38,6 +38,7 @@ object Native {
     }
 
     external fun nativeInit(filesDir: String, nativeLibDir: String)
+    external fun nativeSetRenderer(renderer: String)
     external fun nativeSetSurface(surface: Surface): Boolean
     external fun nativeClearSurface()
     external fun nativeSurfaceResized(width: Int, height: Int)
