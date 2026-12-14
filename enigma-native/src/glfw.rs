@@ -648,6 +648,13 @@ pub unsafe extern "C" fn glfwCreateWindow(
     monitor: *mut GLFWmonitor,
     _share: *mut GLFWwindow,
 ) -> *mut GLFWwindow {
+    // The Android view may still be attaching. Wait for its surface, because
+    // the game asks for GL capabilities right after this call and that needs a
+    // current context. Desktop GLFW also leaves the new context current on the
+    // calling thread, and Minecraft relies on that.
+    if !egl::wait_ready(15_000) {
+        log::warn!("glfwCreateWindow without an EGL surface after 15s, continuing without it");
+    }
     let (surface_w, surface_h) = egl::size();
     let title = if title.is_null() {
         "Minecraft".to_string()
@@ -656,9 +663,6 @@ pub unsafe extern "C" fn glfwCreateWindow(
     };
     {
         let mut s = st().lock().unwrap();
-        if !egl::is_ready() {
-            log::warn!("glfwCreateWindow without an EGL surface, waiting for the view");
-        }
         s.width = surface_w.max(width.max(1));
         s.height = surface_h.max(height.max(1));
         s.title = CString::new(title).unwrap_or_else(|_| CString::new("Minecraft").unwrap());
@@ -667,6 +671,9 @@ pub unsafe extern "C" fn glfwCreateWindow(
     }
     if !monitor.is_null() {
         log::info!("fullscreen request ignored (Android is always fullscreen)");
+    }
+    if !egl::make_current() {
+        log::warn!("glfwCreateWindow could not make the context current");
     }
     log::info!("glfwCreateWindow {}x{}", surface_w, surface_h);
     window_ptr()
@@ -1208,6 +1215,7 @@ pub unsafe extern "C" fn glfwGetClipboardString(_window: *mut GLFWwindow) -> *co
 
 #[no_mangle]
 pub unsafe extern "C" fn glfwMakeContextCurrent(_window: *mut GLFWwindow) {
+    egl::wait_ready(5_000);
     if !egl::make_current() {
         log::warn!("glfwMakeContextCurrent without a surface");
     }
@@ -1220,6 +1228,9 @@ pub unsafe extern "C" fn glfwGetCurrentContext() -> *mut GLFWwindow {
 
 #[no_mangle]
 pub unsafe extern "C" fn glfwSwapBuffers(window: *mut GLFWwindow) {
+    if !egl::ensure_current() {
+        return;
+    }
     let (w, h) = egl::size();
     overlay::draw(w, h);
     let _ = window;

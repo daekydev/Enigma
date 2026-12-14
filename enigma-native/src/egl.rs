@@ -1,7 +1,15 @@
 //! EGL + GLES binding and the Android surface that Minecraft draws into.
+//!
+//! The EGL display, config and context are created once and kept for the whole
+//! process life. Only the window surface belongs to the Android view, so a
+//! screen rotation or a background/foreground cycle replaces the surface but
+//! keeps the context that the game thread already made current. Destroying a
+//! context that a running thread still uses is what made Android abort with
+//! "pthread_mutex_lock called on a destroyed mutex".
 
 use std::ffi::{c_char, c_void};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 pub const EGL_SUCCESS: i32 = 0x3000;
 pub const EGL_NONE: i32 = 0x3038;
@@ -36,6 +44,7 @@ extern "C" {
     fn eglCreateWindowSurface(dpy: EGLDisplay, config: EGLConfig, window: *mut c_void, attribs: *const EGLint) -> EGLSurface;
     fn eglCreateContext(dpy: EGLDisplay, config: EGLConfig, share: EGLContext, attribs: *const EGLint) -> EGLContext;
     fn eglMakeCurrent(dpy: EGLDisplay, draw: EGLSurface, read: EGLSurface, ctx: EGLContext) -> u32;
+    fn eglGetCurrentContext() -> EGLContext;
     fn eglSwapBuffers(dpy: EGLDisplay, surface: EGLSurface) -> u32;
     fn eglSwapInterval(dpy: EGLDisplay, interval: EGLint) -> u32;
     fn eglQuerySurface(dpy: EGLDisplay, surface: EGLSurface, attrib: EGLint, value: *mut EGLint) -> u32;
@@ -55,38 +64,47 @@ extern "C" {
     fn ANativeWindow_getHeight(window: *mut c_void) -> i32;
 }
 
-pub struct NativeSurface {
-    pub window: *mut c_void,
-    pub display: EGLDisplay,
-    pub surface: EGLSurface,
-    pub context: EGLContext,
-    pub width: i32,
-    pub height: i32,
+/// A window surface plus the native window that owns it. Replaced on rotation.
+struct WindowSurface {
+    window: *mut c_void,
+    surface: EGLSurface,
+    width: i32,
+    height: i32,
 }
 
-unsafe impl Send for NativeSurface {}
-
-static SURFACE: OnceLock<Mutex<Option<NativeSurface>>> = OnceLock::new();
-
-fn slot() -> &'static Mutex<Option<NativeSurface>> {
-    SURFACE.get_or_init(|| Mutex::new(None))
+/// Long-lived GL objects: they must survive Android surface changes.
+struct Core {
+    display: EGLDisplay,
+    config: EGLConfig,
+    context: EGLContext,
+    surface: Option<WindowSurface>,
+    /// True when the game asked for a current context at least once.
+    wanted: bool,
 }
 
-/// Builds an EGL window surface on the Android `Surface` object.
-pub unsafe fn create(env: *mut c_void, java_surface: *mut c_void) -> bool {
-    destroy();
-    let window = ANativeWindow_fromSurface(env, java_surface);
-    if window.is_null() {
-        log::error!("ANativeWindow_fromSurface failed");
-        return false;
+unsafe impl Send for WindowSurface {}
+unsafe impl Send for Core {}
+
+static CORE: OnceLock<Mutex<Core>> = OnceLock::new();
+
+fn core() -> &'static Mutex<Core> {
+    CORE.get_or_init(|| {
+        Mutex::new(Core {
+            display: std::ptr::null_mut(),
+            config: std::ptr::null_mut(),
+            context: std::ptr::null_mut(),
+            surface: None,
+            wanted: false,
+        })
+    })
+}
+
+/// Creates display, config and context if they do not exist yet.
+/// Must be called with the lock held.
+unsafe fn ensure_core(c: &mut Core) -> bool {
+    if !c.context.is_null() && !c.display.is_null() {
+        return true;
     }
-    init_window(window)
-}
-
-/// Builds an EGL window surface on a raw `ANativeWindow`.
-pub unsafe fn init_window(window: *mut c_void) -> bool {
-    let width = ANativeWindow_getWidth(window).max(1);
-    let height = ANativeWindow_getHeight(window).max(1);
     let display = eglGetDisplay(std::ptr::null_mut());
     if display.is_null() {
         log::error!("eglGetDisplay failed");
@@ -121,13 +139,6 @@ pub unsafe fn init_window(window: *mut c_void) -> bool {
     let mut count = 0;
     if eglChooseConfig(display, configs_attr.as_ptr(), &mut config, 1, &mut count) != 1 || count < 1 {
         log::error!("eglChooseConfig failed: {:#x}", eglGetError());
-        ANativeWindow_release(window);
-        return false;
-    }
-    let surface = eglCreateWindowSurface(display, config, window, std::ptr::null());
-    if surface.is_null() {
-        log::error!("eglCreateWindowSurface failed: {:#x}", eglGetError());
-        ANativeWindow_release(window);
         return false;
     }
     eglBindAPI(EGL_OPENGL_ES_API);
@@ -139,67 +150,151 @@ pub unsafe fn init_window(window: *mut c_void) -> bool {
     }
     if context.is_null() {
         log::error!("eglCreateContext failed: {:#x}", eglGetError());
-        eglDestroySurface(display, surface);
+        return false;
+    }
+    c.display = display;
+    c.config = config;
+    c.context = context;
+    log::info!("EGL context ready (EGL {major}.{minor})");
+    true
+}
+
+/// Builds an EGL window surface on the Android `Surface` object.
+pub unsafe fn create(env: *mut c_void, java_surface: *mut c_void) -> bool {
+    let window = ANativeWindow_fromSurface(env, java_surface);
+    if window.is_null() {
+        log::error!("ANativeWindow_fromSurface failed");
+        return false;
+    }
+    init_window(window)
+}
+
+/// Builds an EGL window surface on a raw `ANativeWindow`.
+pub unsafe fn init_window(window: *mut c_void) -> bool {
+    let width = ANativeWindow_getWidth(window).max(1);
+    let height = ANativeWindow_getHeight(window).max(1);
+    let mut c = core().lock().unwrap();
+    if !ensure_core(&mut c) {
         ANativeWindow_release(window);
         return false;
     }
-    if eglMakeCurrent(display, surface, surface, context) != 1 {
-        log::error!("eglMakeCurrent failed: {:#x}", eglGetError());
+    // Drop the previous surface (rotation, resume after background).
+    if let Some(old) = c.surface.take() {
+        eglMakeCurrent(c.display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        eglDestroySurface(c.display, old.surface);
+        ANativeWindow_release(old.window);
     }
-    *slot().lock().unwrap() = Some(NativeSurface {
+    let surface = eglCreateWindowSurface(c.display, c.config, window, std::ptr::null());
+    if surface.is_null() {
+        log::error!("eglCreateWindowSurface failed: {:#x}", eglGetError());
+        ANativeWindow_release(window);
+        return false;
+    }
+    c.surface = Some(WindowSurface {
         window,
-        display,
         surface,
-        context,
         width,
         height,
     });
-    log::info!("EGL surface ready {width}x{height} (EGL {major}.{minor})");
+    if eglMakeCurrent(c.display, surface, surface, c.context) != 1 {
+        log::error!("eglMakeCurrent failed: {:#x}", eglGetError());
+    }
+    let wanted = c.wanted;
+    drop(c);
+    log::info!("EGL surface ready {width}x{height}");
+    if wanted {
+        // The game thread may already run with this context; bind it again on
+        // the thread that will draw next.
+        let _ = make_current();
+    }
     true
 }
 
 pub fn size() -> (i32, i32) {
-    match slot().lock().unwrap().as_ref() {
+    match core().lock().unwrap().surface.as_ref() {
         Some(s) => (s.width, s.height),
         None => (1280, 720),
     }
 }
 
 pub fn is_ready() -> bool {
-    slot().lock().unwrap().is_some()
+    core().lock().unwrap().surface.is_some()
 }
 
-pub unsafe fn make_current() -> bool {
-    let guard = slot().lock().unwrap();
-    match guard.as_ref() {
-        Some(s) => eglMakeCurrent(s.display, s.surface, s.surface, s.context) == 1,
-        None => false,
+/// Waits until an Android surface exists, up to `timeout_ms`.
+pub fn wait_ready(timeout_ms: u64) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    loop {
+        if is_ready() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
+pub unsafe fn make_current() -> bool {
+    let mut c = core().lock().unwrap();
+    let Some(surface) = c.surface.as_ref().map(|s| s.surface) else {
+        return false;
+    };
+    c.wanted = true;
+    if !c.context.is_null() && eglGetCurrentContext() == c.context {
+        return true;
+    }
+    eglMakeCurrent(c.display, surface, surface, c.context) == 1
+}
+
+/// Makes the context current before drawing. Cheap when it already is.
+pub unsafe fn ensure_current() -> bool {
+    make_current()
+}
+
 pub unsafe fn swap_buffers() {
-    let guard = slot().lock().unwrap();
-    if let Some(s) = guard.as_ref() {
-        eglSwapBuffers(s.display, s.surface);
+    let c = core().lock().unwrap();
+    if let Some(s) = c.surface.as_ref() {
+        eglSwapBuffers(c.display, s.surface);
     }
 }
 
 pub unsafe fn set_swap_interval(interval: i32) {
-    let guard = slot().lock().unwrap();
-    if let Some(s) = guard.as_ref() {
-        eglSwapInterval(s.display, interval);
+    let c = core().lock().unwrap();
+    if let Some(s) = c.surface.as_ref() {
+        eglSwapInterval(c.display, interval);
     }
 }
 
+/// Releases the window surface only. The EGL context stays alive because the
+/// game thread may still have work in flight.
 pub unsafe fn destroy() {
-    let mut guard = slot().lock().unwrap();
-    if let Some(s) = guard.take() {
-        eglMakeCurrent(s.display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
-        eglDestroySurface(s.display, s.surface);
-        eglDestroyContext(s.display, s.context);
-        ANativeWindow_release(s.window);
-        log::info!("EGL surface destroyed");
+    let mut c = core().lock().unwrap();
+    if let Some(old) = c.surface.take() {
+        eglMakeCurrent(c.display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        eglDestroySurface(c.display, old.surface);
+        ANativeWindow_release(old.window);
+        log::info!("EGL surface released");
     }
+}
+
+/// Full teardown, used only when the process is done with the game.
+pub unsafe fn shutdown() {
+    let mut c = core().lock().unwrap();
+    if let Some(old) = c.surface.take() {
+        eglMakeCurrent(c.display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        eglDestroySurface(c.display, old.surface);
+        ANativeWindow_release(old.window);
+    }
+    if !c.context.is_null() {
+        eglDestroyContext(c.display, c.context);
+        c.context = std::ptr::null_mut();
+    }
+    if !c.display.is_null() {
+        eglTerminate(c.display);
+        c.display = std::ptr::null_mut();
+    }
+    c.wanted = false;
 }
 
 /// Resolves a GL/EGL entry point through the driver.
