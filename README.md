@@ -14,7 +14,7 @@ katmani Rust'tadir.
 | EGL/GLES yuzeyi, Android `Surface` | Rust | Yazildi, cihazda test edilmedi |
 | GLFW 3 ABI (`libglfw.so` yerine `libenigma.so`) | Rust | 120+ sembol, cihazda test edilmedi |
 | Dokunmatik kontroller (joystick, bakis, tuslar, hotbar) | Rust + GLES cizim | Yazildi, cihazda test edilmedi |
-| JVM baslatma (`JNI_CreateJavaVM`) | Rust | Yazildi, cihazda test edilmedi |
+| JVM baslatma (`JNI_CreateJavaVM`, `libjvm.so` icinden `dlopen` ile) | Rust | Yazildi, cihazda test edilmedi |
 | `libopenal.so` yerine sessiz stub | Rust | Ses yok, oyunun acilmasi icin |
 | Launcher arayuzu | Kotlin | Yazildi, derlenmedi |
 | APK build | GitHub Actions | `.github/workflows/android.yml` |
