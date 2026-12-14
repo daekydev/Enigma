@@ -181,6 +181,7 @@ impl<'a> Installer<'a> {
             access_token: "0",
             jre_home: Path::new(""),
             natives_dir: &self.dirs.natives(&version.id),
+            app_lib_dir: None,
             shim_lib_name: "libenigma.so",
             gl_lib_name: "",
         })

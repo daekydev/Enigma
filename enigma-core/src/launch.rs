@@ -46,6 +46,9 @@ pub struct BuildInput<'a> {
     pub access_token: &'a str,
     pub jre_home: &'a Path,
     pub natives_dir: &'a Path,
+    /// Extra directory that holds our own native libraries (libenigma.so), added
+    /// to java.library.path so LWJGL can load the GLFW shim by name.
+    pub app_lib_dir: Option<PathBuf>,
     /// Absolute path of our GLFW/GL/OpenAL shim library, if it may be loaded by name.
     pub shim_lib_name: &'a str,
     /// Desktop-GL translation layer, e.g. `libgl4es.so`. Empty means GLES passthrough.
@@ -225,8 +228,22 @@ pub fn build(input: BuildInput<'_>) -> Result<LaunchPlan> {
         "-Duser.home=.".into(),
         "-Dfile.encoding=UTF-8".into(),
         "-Dorg.lwjgl.glfw.libname=".to_string() + input.shim_lib_name,
-        format!("-Djava.library.path={}", input.natives_dir.display()),
-        format!("-Dorg.lwjgl.librarypath={}", input.natives_dir.display()),
+        {
+            let mut value = input.natives_dir.display().to_string();
+            if let Some(dir) = &input.app_lib_dir {
+                value.push(':');
+                value.push_str(&dir.display().to_string());
+            }
+            format!("-Djava.library.path={value}")
+        },
+        {
+            let mut value = input.natives_dir.display().to_string();
+            if let Some(dir) = &input.app_lib_dir {
+                value.push(':');
+                value.push_str(&dir.display().to_string());
+            }
+            format!("-Dorg.lwjgl.librarypath={value}")
+        },
     ]);
     if !input.gl_lib_name.is_empty() {
         jvm_args.push(format!("-Dorg.lwjgl.opengl.libname={}", input.gl_lib_name));

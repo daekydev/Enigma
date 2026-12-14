@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -159,6 +161,43 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /** Shows the full error logs so the user can read or copy them. */
+    private fun showLogDialog() {
+        val builder = StringBuilder()
+        val crash = File(filesDir, "crash.txt")
+        if (crash.isFile) {
+            builder.append("===== crash.txt =====\n")
+            builder.append(runCatching { crash.readText() }.getOrDefault("(okunamadı)"))
+            builder.append("\n\n")
+        }
+        val latest = File(filesDir, "game/logs/latest.log")
+        if (latest.isFile) {
+            builder.append("===== latest.log =====\n")
+            builder.append(runCatching { latest.readText() }.getOrDefault("(okunamadı)"))
+        }
+        if (builder.isEmpty()) builder.append("Henüz günlük yok.")
+        val text = builder.toString()
+        val scroll = ScrollView(this)
+        val view = TextView(this).apply {
+            setText(text)
+            setTextIsSelectable(true)
+            textSize = 11f
+            setTextColor(Color.parseColor("#E8F5EC"))
+            setPadding(24, 24, 24, 24)
+        }
+        scroll.addView(view)
+        AlertDialog.Builder(this)
+            .setTitle("Hata günlüğü")
+            .setView(scroll)
+            .setPositiveButton("Kopyala") { _, _ ->
+                val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("enigma-log", text))
+                Toast.makeText(this, "Panoya kopyalandı", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Kapat", null)
+            .show()
+    }
+
     // ------------------------------------------------------------------- UI
 
     private fun matchParent() = FrameLayout.LayoutParams(
@@ -241,7 +280,7 @@ class MainActivity : Activity() {
 
         downloadButton = Button(this).apply {
             text = "Sürümü indir (arka planda)"
-            setOnClickListener { downloadVersion() }
+            setOnClickListener { promptDownloadVersion() }
         }
         column.addView(downloadButton)
 
@@ -350,6 +389,11 @@ class MainActivity : Activity() {
 
         statusText = text("", 13f, Color.parseColor("#8A9A8F"))
         column.addView(statusText)
+
+        column.addView(Button(this).apply {
+            text = "Hata günlüğü (tam)"
+            setOnClickListener { showLogDialog() }
+        })
 
         column.addView(text(
             "Sürüm dosyaları ilk başlatmada indirilir. Java çalışma zamanı APK içinde gelmez; " +
@@ -466,6 +510,20 @@ class MainActivity : Activity() {
             pendingStart = true
             showJavaDialog()
             Toast.makeText(this, "Önce Java çalışma zamanı gerekli", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!isGameInstalled()) {
+            val version = selectedMcVersion()
+            AlertDialog.Builder(this)
+                .setTitle("Oyun indirilmemiş")
+                .setMessage(
+                    "Seçili sürüm ($version) için oyun dosyaları bulunamadı. " +
+                        "Önce 'Sürümü indir' ile indirin, sonra BAŞLAT'a basın."
+                )
+                .setPositiveButton("İndir") { _, _ -> promptDownloadVersion() }
+                .setNegativeButton("Vazgeç", null)
+                .show()
+            Toast.makeText(this, "Oyun dosyaları yok, önce indirin", Toast.LENGTH_LONG).show()
             return
         }
         beginWork("Oyun hazırlanıyor")
@@ -672,6 +730,37 @@ class MainActivity : Activity() {
     }
 
     // ------------------------------------------------------------ version files
+
+    private fun selectedMcVersion(): String =
+        versionSpinner.selectedItem?.toString()?.ifBlank { "1.21.4" } ?: "1.21.4"
+
+    /** True when the client jar and version json of the selected game version exist. */
+    private fun isGameInstalled(): Boolean {
+        val mc = selectedMcVersion()
+        val game = File(filesDir, "game")
+        val jar = File(game, "versions/$mc/$mc.jar")
+        val json = File(game, "versions/$mc/$mc.json")
+        return jar.isFile && json.isFile
+    }
+
+    /** Asks which version to download, then starts the background download. */
+    private fun promptDownloadVersion() {
+        saveSettings()
+        val version = selectedMcVersion()
+        val loader = loaderSpinner.selectedItem?.toString() ?: "vanilla"
+        val loaderVer = selectedLoaderVersion()
+        AlertDialog.Builder(this)
+            .setTitle("Sürümü indir")
+            .setMessage(
+                "İndirilecek sürüm: $version\n" +
+                    "Yükleyici: $loader" +
+                    (if (loaderVer != null) " ($loaderVer)" else "") +
+                    "\n\nİndirme arka planda devam eder; ilerleme bildirimde görünür."
+            )
+            .setPositiveButton("İndir") { _, _ -> downloadVersion() }
+            .setNegativeButton("Vazgeç", null)
+            .show()
+    }
 
     /** Downloads the selected version, loader and all files, with no game start. */
     private fun downloadVersion() {

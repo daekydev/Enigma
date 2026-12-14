@@ -233,12 +233,13 @@ pub extern "system" fn Java_dev_enigma_launcher_Native_nativeStartGame(
     set_running(true);
     let files = state.files_dir.clone();
     let natives = files.join("natives");
+    let native_libs = state.native_lib_dir.clone();
 
     std::thread::Builder::new()
         .name("enigma-game".into())
         .stack_size(8 * 1024 * 1024)
         .spawn(move || {
-            let result = run_game(&config_text, &files, &natives, &jre);
+            let result = run_game(&config_text, &files, &natives, &jre, &native_libs);
             match result {
                 Ok(()) => set_status("Oyun kapandı", 1.0),
                 Err(e) => {
@@ -396,6 +397,7 @@ fn run_game(
     files: &PathBuf,
     natives: &PathBuf,
     jre: &PathBuf,
+    native_libs: &PathBuf,
 ) -> Result<(), String> {
     let config: GameConfig =
         serde_json::from_str(config_text).map_err(|e| format!("ayar dosyasi okunamadi: {e}"))?;
@@ -420,6 +422,7 @@ fn run_game(
         access_token: &account.access_token,
         jre_home: &jre_home,
         natives_dir: &prepared.natives,
+        app_lib_dir: Some(native_libs.clone()),
         shim_lib_name: "libenigma.so",
         gl_lib_name: gl_lib,
     })

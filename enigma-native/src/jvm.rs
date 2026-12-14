@@ -118,7 +118,7 @@ pub fn launch(spec: &JvmSpec) -> Result<(), String> {
     JVM_STARTED.store(true, Ordering::SeqCst);
 
     let main_class = spec.main_class.replace('.', "/");
-    env.with_local_frame(16, |env| -> jni::errors::Result<()> {
+    let call_result = env.with_local_frame(16, |env| -> jni::errors::Result<()> {
         let class = env.find_class(&main_class)?;
         let count = spec.game_args.len() as i32;
         let array = env.new_object_array(count, "java/lang/String", JObject::null())?;
@@ -134,11 +134,93 @@ pub fn launch(spec: &JvmSpec) -> Result<(), String> {
             &[JValue::Object(&object)],
         )?;
         Ok(())
-    })
-    .map_err(|e| format!("main cagrisi: {e}"))?;
+    });
+    if let Err(err) = call_result {
+        let detail = describe_pending_exception(&mut env);
+        let message = if detail.is_empty() {
+            format!("main cagrisi: {err}")
+        } else {
+            format!("main cagrisi: {err} | {detail}")
+        };
+        log::error!("{message}");
+        return Err(message);
+    }
 
     log::info!("Minecraft main returned");
     Ok(())
+}
+
+/// Reads and clears a pending Java exception, returning its class, message and
+/// a few stack frames so the launcher can show what really failed.
+fn describe_pending_exception(env: &mut JNIEnv) -> String {
+    let pending = match env.exception_occurred() {
+        Ok(obj) if !obj.is_null() => obj,
+        _ => return String::new(),
+    };
+    let _ = env.exception_clear();
+
+    let class_name = env
+        .get_object_class(&pending)
+        .ok()
+        .and_then(|cls| {
+            env.call_method(&cls, "getName", "()Ljava/lang/String;", &[])
+                .ok()
+        })
+        .and_then(|v| v.l().ok())
+        .and_then(|o| {
+            let js: jni::objects::JString = o.into();
+            env.get_string(&js).ok().map(|s| s.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default();
+
+    let message = env
+        .call_method(&pending, "toString", "()Ljava/lang/String;", &[])
+        .ok()
+        .and_then(|v| v.l().ok())
+        .and_then(|o| {
+            let js: jni::objects::JString = o.into();
+            env.get_string(&js).ok().map(|s| s.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default();
+
+    let mut frames: Vec<String> = Vec::new();
+    if let Ok(st) = env.call_method(&pending, "getStackTrace", "()[Ljava/lang/StackTraceElement;", &[]) {
+        if let Ok(arr) = st.l() {
+            let arr: jni::objects::JObjectArray = arr.into();
+            let len = env.get_array_length(&arr).unwrap_or(0);
+            for i in 0..len.min(8) {
+                if let Ok(elem) = env.get_object_array_element(&arr, i) {
+                    if !elem.is_null() {
+                        if let Ok(ts) = env.call_method(&elem, "toString", "()Ljava/lang/String;", &[]) {
+                            if let Ok(o) = ts.l() {
+                                let js: jni::objects::JString = o.into();
+                                let text = env.get_string(&js).ok().map(|s| s.to_string_lossy().into_owned());
+                                if let Some(text) = text {
+                                    frames.push(text);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = String::new();
+    if !class_name.is_empty() {
+        out.push_str(&class_name);
+    }
+    if !message.is_empty() && message != class_name {
+        if !out.is_empty() {
+            out.push_str(": ");
+        }
+        out.push_str(&message);
+    }
+    if !frames.is_empty() {
+        out.push_str(" @ ");
+        out.push_str(&frames.join(" <- "));
+    }
+    out
 }
 
 /// True when our JVM already runs in this process (second launch attempt).
