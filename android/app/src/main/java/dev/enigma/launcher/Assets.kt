@@ -1,6 +1,7 @@
 package dev.enigma.launcher
 
 import android.content.Context
+import android.content.pm.PackageManager
 import java.io.File
 
 /**
@@ -17,23 +18,43 @@ object Assets {
     fun hasBundledNatives(context: Context): Boolean =
         !context.assets.list("natives").isNullOrEmpty()
 
+    /** Fingerprint of the currently installed APK, used to detect upgrades. */
+    fun apkStamp(context: Context): String {
+        val lastUpdate = try {
+            context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        } catch (t: Throwable) {
+            0L
+        }
+        val bundledNames = try {
+            (context.assets.list("natives") ?: emptyArray()).sorted() +
+                (context.assets.list("jre") ?: emptyArray()).sorted()
+        } catch (t: Throwable) {
+            emptyList()
+        }
+        return "$lastUpdate#" + bundledNames.joinToString(",")
+    }
+
     /** Copies `assets/<assetDir>` into `target` when the target is empty. */
     fun install(context: Context, assetDir: String, target: File, force: Boolean = false) {
         val bundled = context.assets.list(assetDir) ?: emptyArray()
-        // An upgraded APK may leave an older copy of the folder in place. If a
-        // bundled file is missing from that copy (for example the tinyfd stub
-        // added in a later build), refresh the whole folder instead of keeping
-        // the stale contents.
+        val stamp = apkStamp(context)
+        val marker = File(target, ".enigma-stamp")
+        val storedStamp = if (marker.isFile) runCatching { marker.readText().trim() }.getOrDefault("") else ""
+        // An upgraded APK may leave an older copy of the folder in place. Refresh
+        // the whole folder when the APK changed, when a bundled file is missing,
+        // or when the caller forced it, so no stale files survive an update.
+        val missing = bundled.any { !File(target, it).exists() }
         val stale = !force && target.isDirectory && target.list()?.isNotEmpty() == true &&
-            bundled.any { !File(target, it).exists() }
+            (missing || storedStamp != stamp)
         if (target.isDirectory && !force && !stale && target.list()?.isNotEmpty() == true) {
             return
         }
-        if (stale) {
+        if (stale || force) {
             target.deleteRecursively()
         }
         target.mkdirs()
         copyTree(context, assetDir, target)
+        runCatching { marker.writeText(stamp) }
     }
 
     private fun copyTree(context: Context, assetPath: String, target: File) {

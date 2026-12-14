@@ -566,7 +566,7 @@ class MainActivity : Activity() {
             runCatching {
                 val cppSrc = File(applicationInfo.nativeLibraryDir, "libc++_shared.so")
                 val cppDst = File(filesDir, "jre/lib/libc++_shared.so")
-                if (cppSrc.isFile && !cppDst.isFile) {
+                if (cppSrc.isFile) {
                     cppDst.parentFile?.mkdirs()
                     cppSrc.copyTo(cppDst, overwrite = true)
                 }

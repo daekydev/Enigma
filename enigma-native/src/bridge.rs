@@ -426,12 +426,13 @@ fn run_game(
     let natives_dir = prepared.natives.clone();
     let _ = std::fs::create_dir_all(&natives_dir);
     let vk_dst = natives_dir.join("libvulkan.so.1");
-    if !vk_dst.exists() {
+    // Always (re)create the destination if it is missing or looks invalid
+    // (zero size), so a stale/broken copy from an older install cannot survive.
+    let needs_copy = !vk_dst.is_file() || std::fs::metadata(&vk_dst).map(|m| m.len() == 0).unwrap_or(true);
+    if needs_copy {
+        // Remove any stale file/symlink first.
+        let _ = std::fs::remove_file(&vk_dst);
         // Collect every plausible copy of the Android Vulkan loader we can find.
-        // Android usually ships it as /system/lib64/libvulkan.so (and sometimes
-        // as libvulkan.so.1), so search those names directly and also walk the
-        // common system/vendor/apex trees in case the file lives one level
-        // deeper.
         let mut candidates: Vec<PathBuf> = vec![
             PathBuf::from("/system/lib64/libvulkan.so"),
             PathBuf::from("/system/lib64/libvulkan.so.1"),
@@ -460,30 +461,34 @@ fn run_game(
             }
         }
         for root in ["/system", "/vendor", "/odm", "/product", "/apex"] {
-            walk(root, 3, &mut candidates);
+            walk(root, 4, &mut candidates);
         }
-        // Copy first; if copying fails (for example because the source cannot be
-        // read), fall back to a symlink so the loader can still resolve it.
+        // Prefer a real file (not a broken symlink) and a non-zero size.
+        candidates.retain(|p| p.is_file() && std::fs::metadata(p).map(|m| m.len() > 0).unwrap_or(false));
+        // Deduplicate while keeping order.
+        let mut seen = std::collections::HashSet::new();
+        candidates.retain(|p| seen.insert(p.clone()));
+        // Copy first; if copying fails, fall back to a symlink.
         let mut copied = false;
         for src in &candidates {
-            if src.is_file() {
-                if std::fs::copy(src, &vk_dst).is_ok() {
+            if std::fs::copy(src, &vk_dst).is_ok() {
+                copied = true;
+                break;
+            }
+        }
+        if !copied {
+            for src in &candidates {
+                if std::os::unix::fs::symlink(src, &vk_dst).is_ok() {
                     copied = true;
                     break;
                 }
             }
         }
         if !copied {
-            for src in &candidates {
-                if src.is_file() {
-                    if std::os::unix::fs::symlink(src, &vk_dst).is_ok() {
-                        copied = true;
-                        break;
-                    }
-                }
-            }
+            log::warn!("Vulkan loader (libvulkan.so.1) bulunamadi/kopyalanamadi; adaylar: {:?}", candidates);
+        } else {
+            log::info!("Vulkan loader kopyalandi: {}", vk_dst.display());
         }
-        let _ = copied;
     }
     // Also provide the unversioned name some code paths look for.
     let vk_dst2 = natives_dir.join("libvulkan.so");
@@ -516,7 +521,7 @@ fn run_game(
     // Make sure Java 25's libc++_shared.so dependency is available to the JRE.
     let cpp_src = native_libs.join("libc++_shared.so");
     let cpp_dst = jre_home.join("lib").join("libc++_shared.so");
-    if cpp_src.is_file() && !cpp_dst.is_file() {
+    if cpp_src.is_file() {
         let _ = std::fs::copy(&cpp_src, &cpp_dst);
     }
     let spec = JvmSpec {
