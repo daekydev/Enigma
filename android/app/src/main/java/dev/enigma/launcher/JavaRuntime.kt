@@ -182,6 +182,16 @@ object JavaRuntime {
         if (lib != null && java != null) {
             runCatching { versionFile(context).writeText(java.toString()) }
         }
+        // Java 25's JRE needs libc++_shared.so; copy it from the app's own
+        // native library folder so the runtime is self-contained.
+        runCatching {
+            val cpp = File(context.applicationInfo.nativeLibraryDir, "libc++_shared.so")
+            if (cpp.isFile) {
+                val dst = File(jreDir(context), "lib/libc++_shared.so")
+                dst.parentFile?.mkdirs()
+                cpp.copyTo(dst, overwrite = true)
+            }
+        }
         return lib
     }
 

@@ -16,6 +16,8 @@ pub struct JvmSpec {
     pub main_class: String,
     pub jvm_args: Vec<String>,
     pub game_args: Vec<String>,
+    /// Directory holding our own native libraries (libenigma.so, libc++_shared.so).
+    pub app_lib_dir: Option<PathBuf>,
 }
 
 fn find_libjvm(jre_home: &Path) -> Option<PathBuf> {
@@ -59,13 +61,48 @@ pub fn redirect_stdout(log_path: &Path) {
 pub fn launch(spec: &JvmSpec) -> Result<(), String> {
     let libjvm = find_libjvm(&spec.jre_home)
         .ok_or_else(|| format!("libjvm.so bulunamadi: {}", spec.jre_home.display()))?;
-    // Load libjvm into the global namespace first; libnet.so depends on it.
-    if let Ok(cpath) = CString::new(libjvm.to_string_lossy().as_bytes()) {
-        unsafe { libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
+
+    // libc++_shared.so is shipped with the app's own native libraries (from
+    // the NDK) and is required by Java 25's JRE. Load it into the global
+    // namespace first so the JRE's C++ libraries can resolve it.
+    let mut cpp_candidates: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = &spec.app_lib_dir {
+        cpp_candidates.push(dir.join("libc++_shared.so"));
     }
+    cpp_candidates.push(spec.jre_home.join("lib").join("libc++_shared.so"));
+    cpp_candidates.push(PathBuf::from("/system/lib64/libc++_shared.so"));
+    cpp_candidates.push(PathBuf::from("/system/lib/libc++_shared.so"));
+    let mut cpp_loaded = false;
+    let mut cpp_error = String::new();
+    for candidate in &cpp_candidates {
+        if !candidate.is_file() {
+            continue;
+        }
+        if let Ok(cpath) = CString::new(candidate.to_string_lossy().as_bytes()) {
+            let handle = unsafe {
+                libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL)
+            };
+            if !handle.is_null() {
+                cpp_loaded = true;
+                break;
+            }
+            cpp_error = unsafe {
+                let p = libc::dlerror();
+                if p.is_null() {
+                    "bilinmeyen hata".to_string()
+                } else {
+                    std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+                }
+            };
+        }
+    }
+
     // Make sure the JVM's own native libraries (libnet, libnio, ...) can be
     // resolved when they are loaded by name.
     let mut ld_path = format!("{}:{}", spec.jre_home.join("lib").display(), spec.jre_home.join("lib/server").display());
+    if let Some(dir) = &spec.app_lib_dir {
+        ld_path = format!("{}:{}", dir.display(), ld_path);
+    }
     if let Ok(existing) = std::env::var("LD_LIBRARY_PATH") {
         if !existing.is_empty() {
             ld_path.push(':');
@@ -73,6 +110,22 @@ pub fn launch(spec: &JvmSpec) -> Result<(), String> {
         }
     }
     unsafe { std::env::set_var("LD_LIBRARY_PATH", &ld_path) };
+
+    // Load libjvm into the global namespace first; libnet.so depends on it.
+    if let Ok(cpath) = CString::new(libjvm.to_string_lossy().as_bytes()) {
+        let handle = unsafe { libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
+        if handle.is_null() {
+            let err = unsafe {
+                let p = libc::dlerror();
+                if p.is_null() {
+                    "bilinmeyen hata".to_string()
+                } else {
+                    std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+                }
+            };
+            return Err(format!("libjvm.so yuklenemedi: {err}"));
+        }
+    }
     // Preload the JRE libraries that libnio.so depends on into the global
     // namespace. Setting LD_LIBRARY_PATH at runtime is too late for the
     // Android linker, but an explicit global dlopen makes them resolvable.
@@ -97,11 +150,19 @@ pub fn launch(spec: &JvmSpec) -> Result<(), String> {
                         std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
                     }
                 };
+                if err.contains("libc++_shared.so") {
+                    return Err("libc++_shared.so bulunamadi. APK'nın native kütüphanesi eksik; uygulamayı güncel sürümle yeniden kurun.".to_string());
+                }
                 if name == "libnet.so" {
                     return Err(format!("libnet.so yuklenemedi: {err}"));
                 }
+                log::warn!("{} yuklenemedi: {}", name, err);
             }
         }
+    }
+    if !cpp_loaded && !cpp_error.is_empty() {
+        // Non-fatal: older JREs (Java 8/17/21) do not need libc++_shared.
+        log::info!("libc++_shared.so yüklenemedi (gerekli olmayabilir): {cpp_error}");
     }
     log::info!("loading {}", libjvm.display());
 

@@ -70,6 +70,16 @@ jobs:
             build --release
           ls -R android/app/src/main/jniLibs
 
+      - name: Bundle libc++_shared.so
+        run: |
+          set -e
+          NDK="$ANDROID_NDK_HOME"
+          SYSROOT="$NDK/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib"
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/jniLibs/x86_64
+          cp "$SYSROOT/aarch64-linux-android/libc++_shared.so" android/app/src/main/jniLibs/arm64-v8a/
+          cp "$SYSROOT/x86_64-linux-android/libc++_shared.so" android/app/src/main/jniLibs/x86_64/
+          ls -l android/app/src/main/jniLibs/*/libc++_shared.so
+
       - name: Bundle Java runtime (optional)
         if: ${{ vars.JRE_URL != '' }}
         run: |

@@ -440,12 +440,19 @@ fn run_game(
     .map_err(|e| e.to_string())?;
 
     set_status("Minecraft açılıyor", 0.98);
+    // Make sure Java 25's libc++_shared.so dependency is available to the JRE.
+    let cpp_src = native_libs.join("libc++_shared.so");
+    let cpp_dst = jre_home.join("lib").join("libc++_shared.so");
+    if cpp_src.is_file() && !cpp_dst.is_file() {
+        let _ = std::fs::copy(&cpp_src, &cpp_dst);
+    }
     let spec = JvmSpec {
         jre_home,
         classpath: plan.classpath,
         main_class: plan.main_class,
         jvm_args: plan.jvm_args,
         game_args: plan.game_args,
+        app_lib_dir: Some(native_libs.clone()),
     };
     match jvm::launch(&spec) {
         Ok(()) => Ok(()),
