@@ -1,13 +1,40 @@
 package dev.enigma.launcher
 
+import android.content.Context
 import android.view.Surface
+import java.io.File
 
 /**
  * JNI surface of the Rust runtime. Every call ends up in libenigma.so.
+ * Load errors are kept in [loadError] instead of thrown, so the app can show
+ * the reason on screen.
  */
 object Native {
-    init {
-        System.loadLibrary("enigma")
+    @Volatile
+    var loadError: String? = null
+        private set
+
+    val available: Boolean get() = loadError == null
+
+    private var loaded = false
+
+    fun load(context: Context) {
+        if (loaded) return
+        loaded = true
+        try {
+            System.loadLibrary("enigma")
+            return
+        } catch (first: Throwable) {
+            val file = File(context.applicationInfo.nativeLibraryDir, "libenigma.so")
+            try {
+                System.load(file.absolutePath)
+                return
+            } catch (second: Throwable) {
+                loadError = "libenigma.so yuklenemedi.\n" +
+                    "paket yolu: ${first.message}\n" +
+                    "dosya ${file.absolutePath}: ${second.message}"
+            }
+        }
     }
 
     external fun nativeInit(filesDir: String, nativeLibDir: String)

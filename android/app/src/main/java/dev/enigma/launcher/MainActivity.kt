@@ -57,6 +57,11 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Native.load(this)
+        if (!Native.available) {
+            showStartupError(Native.loadError ?: "bilinmeyen hata")
+            return
+        }
         Native.nativeInit(filesDir.absolutePath, applicationInfo.nativeLibraryDir)
         root = FrameLayout(this)
         root.setBackgroundColor(Color.parseColor("#101014"))
@@ -77,6 +82,35 @@ class MainActivity : Activity() {
         setContentView(root)
         loadSettings()
         fetchVersions()
+        reportLastCrash()
+    }
+
+    // ---------------------------------------------------------------- errors
+
+    /** Shows why the native library could not be loaded. */
+    private fun showStartupError(message: String) {
+        val view = TextView(this).apply {
+            text = "Uygulama baslatilamadi.\n\n$message"
+            setTextColor(Color.WHITE)
+            setTextIsSelectable(true)
+            textSize = 13f
+            setPadding(48, 48, 48, 48)
+            setBackgroundColor(Color.parseColor("#101014"))
+        }
+        setContentView(ScrollView(this).apply { addView(view) })
+    }
+
+    /** Shows the crash text of the previous run, then deletes it. */
+    private fun reportLastCrash() {
+        val file = File(filesDir, "crash.txt")
+        if (!file.isFile) return
+        val text = runCatching { file.readText() }.getOrNull() ?: return
+        file.delete()
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Onceki acilis kapandi")
+            .setMessage(text.take(3000))
+            .setPositiveButton("Tamam", null)
+            .show()
     }
 
     // ------------------------------------------------------------------- UI
@@ -265,6 +299,7 @@ class MainActivity : Activity() {
     }
 
     private fun showGame() {
+        if (!Native.available) return
         running = true
         panel.visibility = View.GONE
         if (gameView == null) {
