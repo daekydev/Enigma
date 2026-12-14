@@ -84,5 +84,23 @@ pub fn init_logging() {
                 let _ = std::fs::write(path, text);
             }
         }));
+        // Capture native crashes (segfault etc.) so the user can report them.
+        unsafe extern "C" fn native_crash(sig: i32) {
+            if let Some(state) = app() {
+                let _ = std::fs::write(
+                    state.files_dir.join("crash.txt"),
+                    format!("Native sinyal (crash): {sig}"),
+                );
+            }
+            // Restore default handler and re-raise.
+            libc::signal(sig, libc::SIG_DFL);
+            libc::raise(sig);
+        }
+        unsafe {
+            libc::signal(libc::SIGSEGV, native_crash as *const () as usize);
+            libc::signal(libc::SIGABRT, native_crash as *const () as usize);
+            libc::signal(libc::SIGFPE, native_crash as *const () as usize);
+            libc::signal(libc::SIGILL, native_crash as *const () as usize);
+        }
     });
 }

@@ -8,6 +8,15 @@ android {
     compileSdk = 34
     ndkVersion = "26.3.11579264"
 
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     defaultConfig {
         applicationId = "dev.enigma.launcher"
         minSdk = 26

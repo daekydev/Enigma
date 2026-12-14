@@ -331,7 +331,7 @@ fn prepare(
         Err(e) => log::warn!("options.txt yazilamadi: {e}"),
     }
     std::fs::create_dir_all(natives).map_err(|e| e.to_string())?;
-    jvm::redirect_stdout(&dirs.logs().join("latest.log"));
+    jvm::redirect_stdout(&dirs.logs().join("stdout.log"));
 
     let jre_home = match jre {
         Some(directory) => match jvm::locate_jre(directory) {

@@ -170,6 +170,12 @@ class MainActivity : Activity() {
             builder.append(runCatching { crash.readText() }.getOrDefault("(okunamadı)"))
             builder.append("\n\n")
         }
+        val stdout = File(filesDir, "game/logs/stdout.log")
+        if (stdout.isFile) {
+            builder.append("===== stdout.log =====\n")
+            builder.append(runCatching { stdout.readText() }.getOrDefault("(okunamadı)"))
+            builder.append("\n\n")
+        }
         val latest = File(filesDir, "game/logs/latest.log")
         if (latest.isFile) {
             builder.append("===== latest.log =====\n")
