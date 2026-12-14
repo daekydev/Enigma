@@ -1,10 +1,14 @@
 package dev.enigma.launcher
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
@@ -12,6 +16,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -28,10 +33,20 @@ import java.net.URL
 import kotlin.concurrent.thread
 
 /**
- * Launcher window: pick a version, press start, and the Rust runtime takes
- * over the surface. All game drawing and touch input lives in native code.
+ * Launcher window: pick a version, set game options, manage mods, press start,
+ * and the Rust runtime takes over the surface. All game drawing and touch input
+ * lives in native code.
  */
 class MainActivity : Activity() {
+
+    private companion object {
+        const val REQ_MOD = 1001
+        const val REQ_JRE = 1002
+        val RESOLUTIONS = listOf("854x480", "1280x720", "1600x900", "1920x1080", "2400x1080")
+        val GRAPHICS = listOf("Degistirme", "Hizli (fast)", "Guzel (fancy)", "Fantezi (fabulous)")
+        val SCALES = listOf(40, 50, 60, 70, 80, 90, 100)
+        val FPS = listOf(30, 60, 90, 120, 144, 260)
+    }
 
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var root: FrameLayout
@@ -42,10 +57,24 @@ class MainActivity : Activity() {
     private lateinit var versionSpinner: Spinner
     private lateinit var loaderSpinner: Spinner
     private lateinit var rendererSpinner: Spinner
+    private lateinit var graphicsSpinner: Spinner
+    private lateinit var resolutionSpinner: Spinner
     private lateinit var ramSeek: SeekBar
     private lateinit var ramLabel: TextView
     private lateinit var scaleSeek: SeekBar
     private lateinit var scaleLabel: TextView
+    private lateinit var chunkSeek: SeekBar
+    private lateinit var chunkLabel: TextView
+    private lateinit var simSeek: SeekBar
+    private lateinit var simLabel: TextView
+    private lateinit var fpsSeek: SeekBar
+    private lateinit var fpsLabel: TextView
+    private lateinit var renderSeek: SeekBar
+    private lateinit var renderLabel: TextView
+    private lateinit var optimizeBox: CheckBox
+    private lateinit var forceOptionsBox: CheckBox
+    private lateinit var modsButton: Button
+    private lateinit var javaButton: Button
     private lateinit var progressBar: ProgressBar
     private lateinit var statusText: TextView
     private lateinit var startButton: Button
@@ -106,7 +135,7 @@ class MainActivity : Activity() {
         if (!file.isFile) return
         val text = runCatching { file.readText() }.getOrNull() ?: return
         file.delete()
-        android.app.AlertDialog.Builder(this)
+        AlertDialog.Builder(this)
             .setTitle("Onceki acilis kapandi")
             .setMessage(text.take(3000))
             .setPositiveButton("Tamam", null)
@@ -126,6 +155,26 @@ class MainActivity : Activity() {
             textSize = size
             setTextColor(color)
             setPadding(0, 12, 0, 6)
+        }
+
+    private fun header(value: String): TextView =
+        text(value, 16f, Color.parseColor("#4EC97E"))
+
+    private fun spinner(items: List<String>): Spinner =
+        Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, items)
+                .apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        }
+
+    private fun slider(max: Int, start: Int, onChange: (Int) -> Unit): SeekBar =
+        SeekBar(this).apply {
+            this.max = max
+            progress = start
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) = onChange(value)
+                override fun onStartTrackingTouch(bar: SeekBar?) {}
+                override fun onStopTrackingTouch(bar: SeekBar?) {}
+            })
         }
 
     private fun buildPanel(): ScrollView {
@@ -148,59 +197,93 @@ class MainActivity : Activity() {
         column.addView(usernameField)
 
         column.addView(text("Surum"))
-        versionSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, versions)
-                .apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-        }
+        versionSpinner = spinner(versions)
         column.addView(versionSpinner)
 
         column.addView(text("Mod yukleyici"))
-        loaderSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@MainActivity,
-                android.R.layout.simple_spinner_item,
-                listOf("vanilla", "fabric", "quilt")
-            ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-        }
+        loaderSpinner = spinner(listOf("vanilla", "fabric", "quilt"))
         column.addView(loaderSpinner)
 
         column.addView(text("Isleyici (renderer)"))
-        rendererSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@MainActivity,
-                android.R.layout.simple_spinner_item,
-                listOf("gles", "gl4es")
-            ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-        }
+        rendererSpinner = spinner(listOf("gles", "gl4es"))
         column.addView(rendererSpinner)
 
         ramLabel = text("RAM: 2048 MB")
         column.addView(ramLabel)
-        ramSeek = SeekBar(this).apply {
-            max = 70
-            progress = 15
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
-                    ramLabel.text = "RAM: ${(value + 5) * 128} MB"
-                }
-                override fun onStartTrackingTouch(bar: SeekBar?) {}
-                override fun onStopTrackingTouch(bar: SeekBar?) {}
-            })
-        }
+        ramSeek = slider(70, 15) { value -> ramLabel.text = "RAM: ${(value + 5) * 128} MB" }
         column.addView(ramSeek)
+
+        // ------------------------------------------------ game settings
+        column.addView(header("Oyun ayarlari"))
+        column.addView(text(
+            "Bu degerler oyun acilmadan once options.txt dosyasina yazilir. " +
+                "Oyun icinde degistirsen bile bir sonraki acilista bunlar gecerli olur.",
+            12f,
+            Color.parseColor("#5F6F64")
+        ))
+
+        forceOptionsBox = CheckBox(this).apply {
+            text = "Ayarlari zorla yaz"
+            setTextColor(Color.parseColor("#E8F5EC"))
+            isChecked = true
+        }
+        column.addView(forceOptionsBox)
+
+        column.addView(text("Grafik"))
+        graphicsSpinner = spinner(GRAPHICS)
+        column.addView(graphicsSpinner)
+
+        chunkLabel = text("Gorunum mesafesi: 12 chunk")
+        column.addView(chunkLabel)
+        chunkSeek = slider(32, 12) { value -> chunkLabel.text = "Gorunum mesafesi: $value chunk" }
+        column.addView(chunkSeek)
+
+        simLabel = text("Simulasyon mesafesi: 8 chunk")
+        column.addView(simLabel)
+        simSeek = slider(32, 8) { value -> simLabel.text = "Simulasyon mesafesi: $value chunk" }
+        column.addView(simSeek)
+
+        fpsLabel = text("Kare siniri: 60 FPS")
+        column.addView(fpsLabel)
+        fpsSeek = slider(FPS.size - 1, 1) { value -> fpsLabel.text = "Kare siniri: ${fpsText(value)}" }
+        column.addView(fpsSeek)
+
+        renderLabel = text("Isleme cozunurlugu: %100")
+        column.addView(renderLabel)
+        renderSeek = slider(SCALES.size - 1, SCALES.size - 1) { value ->
+            renderLabel.text = "Isleme cozunurlugu: %${SCALES[value]}"
+        }
+        column.addView(renderSeek)
+
+        column.addView(text("Pencere cozunurlugu"))
+        resolutionSpinner = spinner(RESOLUTIONS)
+        column.addView(resolutionSpinner)
+
+        optimizeBox = CheckBox(this).apply {
+            text = "Optimize et (AO, bulut, golge kapat, GC ayari)"
+            setTextColor(Color.parseColor("#E8F5EC"))
+        }
+        column.addView(optimizeBox)
+
+        // -------------------------------------------------------- mods
+        column.addView(header("Modlar"))
+        modsButton = Button(this).apply {
+            text = "Mod yonetimi"
+            setOnClickListener { showModsDialog() }
+        }
+        column.addView(modsButton)
+
+        // ------------------------------------------------- java runtime
+        column.addView(header("Java calisma zamani"))
+        javaButton = Button(this).apply {
+            setOnClickListener { showJavaDialog() }
+        }
+        column.addView(javaButton)
 
         scaleLabel = text("Kontrol boyutu: 1.00x")
         column.addView(scaleLabel)
-        scaleSeek = SeekBar(this).apply {
-            max = 14
-            progress = 4
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
-                    scaleLabel.text = "Kontrol boyutu: ${"%.2f".format(0.6f + value * 0.1f)}x"
-                }
-                override fun onStartTrackingTouch(bar: SeekBar?) {}
-                override fun onStopTrackingTouch(bar: SeekBar?) {}
-            })
+        scaleSeek = slider(14, 4) { value ->
+            scaleLabel.text = "Kontrol boyutu: ${"%.2f".format(0.6f + value * 0.1f)}x"
         }
         column.addView(scaleSeek)
 
@@ -225,8 +308,8 @@ class MainActivity : Activity() {
         column.addView(statusText)
 
         column.addView(text(
-            "Java calisma zamani (jre) ve LWJGL kutuphanesi APK icinde gelmezse " +
-                "uygulama bunlari ister. Surum dosyalari ilk baslatmada indirilir.",
+            "Surum dosyalari ilk baslatmada indirilir. Java calisma zamani APK icinde gelmez; " +
+                "asagidaki 'Java kur' dugmesi ile bir JRE zip dosyasi sec.",
             12f,
             Color.parseColor("#5F6F64")
         ))
@@ -235,15 +318,34 @@ class MainActivity : Activity() {
         return scroll
     }
 
-    // -------------------------------------------------------------- actions
+    // -------------------------------------------------------------- settings
+
+    private fun fpsText(value: Int): String {
+        val fps = FPS[value.coerceIn(0, FPS.size - 1)]
+        return if (fps >= 260) "sinirsiz" else "$fps FPS"
+    }
 
     private fun loadSettings() {
         val prefs = getSharedPreferences("enigma", MODE_PRIVATE)
         usernameField.setText(prefs.getString("username", "Player"))
         ramSeek.progress = prefs.getInt("ram", 15)
         scaleSeek.progress = prefs.getInt("scale", 4)
+        chunkSeek.progress = prefs.getInt("chunks", 12)
+        simSeek.progress = prefs.getInt("sim", 8)
+        fpsSeek.progress = prefs.getInt("fps", 1)
+        renderSeek.progress = prefs.getInt("render_scale", SCALES.size - 1)
+        graphicsSpinner.setSelection(prefs.getInt("graphics", 0))
+        resolutionSpinner.setSelection(prefs.getInt("resolution", 1))
+        optimizeBox.isChecked = prefs.getBoolean("optimize", false)
+        forceOptionsBox.isChecked = prefs.getBoolean("force_options", true)
         ramLabel.text = "RAM: ${(ramSeek.progress + 5) * 128} MB"
         scaleLabel.text = "Kontrol boyutu: ${"%.2f".format(0.6f + scaleSeek.progress * 0.1f)}x"
+        chunkLabel.text = "Gorunum mesafesi: ${chunkSeek.progress} chunk"
+        simLabel.text = "Simulasyon mesafesi: ${simSeek.progress} chunk"
+        fpsLabel.text = "Kare siniri: ${fpsText(fpsSeek.progress)}"
+        renderLabel.text = "Isleme cozunurlugu: %${SCALES[renderSeek.progress.coerceIn(0, SCALES.size - 1)]}"
+        updateJavaButton()
+        updateModsButton()
     }
 
     private fun saveSettings() {
@@ -251,17 +353,33 @@ class MainActivity : Activity() {
             .putString("username", usernameField.text.toString().ifBlank { "Player" })
             .putInt("ram", ramSeek.progress)
             .putInt("scale", scaleSeek.progress)
+            .putInt("chunks", chunkSeek.progress)
+            .putInt("sim", simSeek.progress)
+            .putInt("fps", fpsSeek.progress)
+            .putInt("render_scale", renderSeek.progress)
+            .putInt("graphics", graphicsSpinner.selectedItemPosition)
+            .putInt("resolution", resolutionSpinner.selectedItemPosition)
+            .putBoolean("optimize", optimizeBox.isChecked)
+            .putBoolean("force_options", forceOptionsBox.isChecked)
             .apply()
+    }
+
+    private fun resolution(): Pair<Int, Int> {
+        val parts = (resolutionSpinner.selectedItem?.toString() ?: "1280x720").split("x")
+        val width = parts.getOrNull(0)?.toIntOrNull() ?: 1280
+        val height = parts.getOrNull(1)?.toIntOrNull() ?: 720
+        return width to height
     }
 
     private fun configJson(): String {
         val config = JSONObject()
+        val (width, height) = resolution()
         config.put("username", usernameField.text.toString().ifBlank { "Player" })
         config.put("version", versionSpinner.selectedItem?.toString() ?: "1.21.4")
         config.put("loader", loaderSpinner.selectedItem?.toString() ?: "vanilla")
         config.put("ram_mb", (ramSeek.progress + 5) * 128)
-        config.put("width", 1280)
-        config.put("height", 720)
+        config.put("width", width)
+        config.put("height", height)
         config.put("vsync", 0)
         config.put("renderer", rendererSpinner.selectedItem?.toString() ?: "gles")
         config.put("game_dir", File(filesDir, "game").absolutePath)
@@ -269,20 +387,35 @@ class MainActivity : Activity() {
         config.put("control_opacity", 0.55f)
         config.put("sensitivity", 1.0f)
         config.put("debug", false)
+        config.put("render_scale", SCALES[renderSeek.progress.coerceIn(0, SCALES.size - 1)] / 100f)
+        config.put("force_options", forceOptionsBox.isChecked)
+        config.put("render_distance", chunkSeek.progress)
+        config.put("simulation_distance", simSeek.progress)
+        config.put("max_fps", FPS[fpsSeek.progress.coerceIn(0, FPS.size - 1)])
+        val graphics = graphicsSpinner.selectedItemPosition - 1
+        config.put("graphics", if (graphics >= 0) graphics else JSONObject.NULL)
+        config.put("optimize", optimizeBox.isChecked)
         return config.toString()
     }
+
+    // -------------------------------------------------------------- actions
 
     private fun start() {
         if (running) return
         saveSettings()
+        if (!JavaRuntime.installed(this) && !Assets.hasBundledRuntime(this)) {
+            showJavaDialog()
+            Toast.makeText(this, "Once Java calisma zamani gerekli", Toast.LENGTH_LONG).show()
+            return
+        }
         Native.nativeSetControls(0.6f + scaleSeek.progress * 0.1f, 0.55f)
         showGame()
         val config = configJson()
-        val jreHome = File(filesDir, "jre").absolutePath
+        val jreHome = JavaRuntime.jreDir(this).absolutePath
         thread(name = "enigma-prepare") {
             if (Assets.hasBundledRuntime(this) && !Assets.runtimeInstalled(this)) {
                 ui.post { statusBar.text = "Java calisma zamani kuruluyor..." }
-                Assets.install(this, "jre", File(filesDir, "jre"))
+                Assets.install(this, "jre", JavaRuntime.jreDir(this))
             }
             if (Assets.hasBundledNatives(this)) {
                 Assets.install(this, "natives", File(filesDir, "natives"))
@@ -372,6 +505,222 @@ class MainActivity : Activity() {
                     versionSpinner.setSelection(0)
                 }
             }
+        }
+    }
+
+    // ----------------------------------------------------------------- mods
+
+    private fun updateModsButton() {
+        if (!::modsButton.isInitialized) return
+        modsButton.text = "Mod yonetimi (${Mods.enabledCount(this)} acik)"
+    }
+
+    private fun showModsDialog() {
+        val mods = Mods.list(this)
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 16, 32, 16)
+        }
+        if (mods.isEmpty()) {
+            column.addView(text("Mod yok. 'Mod ekle' ile bir .jar sec.", 13f, Color.parseColor("#8A9A8F")))
+        }
+        lateinit var dialog: AlertDialog
+        for (file in mods) {
+            val enabled = file.name.endsWith(".jar")
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val name = TextView(this).apply {
+                text = (if (enabled) "[acik] " else "[kapali] ") + file.name.removeSuffix(".disabled")
+                textSize = 13f
+                setTextColor(if (enabled) Color.parseColor("#E8F5EC") else Color.parseColor("#8A9A8F"))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val toggle = Button(this).apply {
+                text = if (enabled) "Kapat" else "Ac"
+                setOnClickListener {
+                    Mods.setEnabled(file, !enabled)
+                    dialog.dismiss()
+                    updateModsButton()
+                    showModsDialog()
+                }
+            }
+            val remove = Button(this).apply {
+                text = "Sil"
+                setOnClickListener {
+                    Mods.delete(file)
+                    dialog.dismiss()
+                    updateModsButton()
+                    showModsDialog()
+                }
+            }
+            row.addView(name)
+            row.addView(toggle)
+            row.addView(remove)
+            column.addView(row)
+        }
+
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Modlar")
+            .setView(ScrollView(this).apply { addView(column) })
+            .setPositiveButton("Mod ekle", null)
+            .setNegativeButton("Kapat", null)
+            .create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { pick(REQ_MOD) }
+    }
+
+    private fun pick(request: Int) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        startActivityForResult(intent, request)
+    }
+
+    private fun displayName(uri: Uri): String {
+        runCatching {
+            contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0 && cursor.moveToFirst()) {
+                    return cursor.getString(index)
+                }
+            }
+        }
+        return uri.lastPathSegment ?: "file"
+    }
+
+    private fun importMod(uri: Uri) {
+        thread(name = "enigma-mod") {
+            val name = displayName(uri)
+            val result = runCatching {
+                val stream = contentResolver.openInputStream(uri)
+                    ?: error("dosya acilamadi")
+                Mods.install(this, name, stream)
+            }
+            ui.post {
+                val message = result.fold(
+                    onSuccess = { "Mod eklendi: ${it.name}" },
+                    onFailure = { "Mod eklenemedi: ${it.message}" }
+                )
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                updateModsButton()
+                showModsDialog()
+            }
+        }
+    }
+
+    // --------------------------------------------------------- java runtime
+
+    private fun updateJavaButton() {
+        if (!::javaButton.isInitialized) return
+        javaButton.text = if (JavaRuntime.installed(this)) "Java kurulu (degistir)" else "Java kur (JRE zip sec)"
+    }
+
+    private fun showJavaDialog() {
+        val message = if (JavaRuntime.installed(this)) {
+            "Java calisma zamani kurulu."
+        } else {
+            "Java calisma zamani kurulu degil. Oyun icin bir Android JRE zip dosyasi gerekir.\n\n" +
+                "Telefonundan bir zip sec veya bir indirme adresi gir."
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Java calisma zamani")
+            .setMessage(message)
+            .setPositiveButton("Zip sec", null)
+            .setNeutralButton("URL indir", null)
+            .setNegativeButton("Kapat", null)
+            .create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { pick(REQ_JRE) }
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            dialog.dismiss()
+            askJreUrl()
+        }
+    }
+
+    private fun askJreUrl() {
+        val field = EditText(this).apply {
+            hint = "https://.../jre.zip"
+            inputType = InputType.TYPE_TEXT_VARIATION_URI
+            setTextColor(Color.WHITE)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("JRE indirme adresi")
+            .setView(field)
+            .setPositiveButton("Indir") { _, _ ->
+                val url = field.text.toString().trim()
+                if (url.isNotEmpty()) installJreFromUrl(url)
+            }
+            .setNegativeButton("Vazgec", null)
+            .show()
+    }
+
+    private fun progressDialog(title: String): AlertDialog {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage("Basliyor...")
+            .setCancelable(false)
+            .create()
+        dialog.show()
+        return dialog
+    }
+
+    private fun installJreFromUrl(url: String) {
+        val dialog = progressDialog("Java kuruluyor")
+        thread(name = "enigma-jre") {
+            val result = runCatching {
+                JavaRuntime.installFromUrl(this, url) { message ->
+                    ui.post { dialog.setMessage(message) }
+                }
+            }
+            ui.post {
+                dialog.dismiss()
+                updateJavaButton()
+                val message = result.fold(
+                    onSuccess = { lib ->
+                        if (lib != null) "Java kuruldu: ${lib.parentFile?.name}" else "Zip icinde Java bulunamadi"
+                    },
+                    onFailure = { "Java kurulamadi: ${it.message}" }
+                )
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun importJre(uri: Uri) {
+        val dialog = progressDialog("Java kuruluyor")
+        thread(name = "enigma-jre") {
+            val result = runCatching {
+                val stream = contentResolver.openInputStream(uri)
+                    ?: error("dosya acilamadi")
+                JavaRuntime.installZip(this, stream) { message ->
+                    ui.post { dialog.setMessage(message) }
+                }
+            }
+            ui.post {
+                dialog.dismiss()
+                updateJavaButton()
+                val message = result.fold(
+                    onSuccess = { lib ->
+                        if (lib != null) "Java kuruldu: ${lib.parentFile?.name}" else "Zip icinde Java bulunamadi"
+                    },
+                    onFailure = { "Java kurulamadi: ${it.message}" }
+                )
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    @Deprecated("Plain Activity, no AndroidX")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data ?: return
+        if (resultCode != RESULT_OK) return
+        when (requestCode) {
+            REQ_MOD -> importMod(uri)
+            REQ_JRE -> importJre(uri)
         }
     }
 

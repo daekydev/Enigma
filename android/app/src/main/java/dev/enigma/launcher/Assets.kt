@@ -9,10 +9,7 @@ import java.io.File
  */
 object Assets {
 
-    fun runtimeInstalled(context: Context): Boolean =
-        File(context.filesDir, "jre/lib/server/libjvm.so").isFile ||
-            File(context.filesDir, "jre/lib/aarch64/server/libjvm.so").isFile ||
-            File(context.filesDir, "jre/lib/arm/server/libjvm.so").isFile
+    fun runtimeInstalled(context: Context): Boolean = JavaRuntime.installed(context)
 
     fun hasBundledRuntime(context: Context): Boolean =
         !context.assets.list("jre").isNullOrEmpty()

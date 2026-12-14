@@ -213,6 +213,18 @@ pub fn build(input: BuildInput<'_>) -> Result<LaunchPlan> {
     if !input.gl_lib_name.is_empty() {
         jvm_args.push(format!("-Dorg.lwjgl.opengl.libname={}", input.gl_lib_name));
     }
+    if input.config.optimize {
+        // Lower GC work and less memory churn on phones.
+        jvm_args.extend([
+            "-XX:+UseCompressedOops".to_string(),
+            "-XX:+DisableExplicitGC".to_string(),
+            "-XX:G1HeapWastePercent=5".to_string(),
+            "-XX:MaxTenuringThreshold=1".to_string(),
+            "-XX:+PerfDisableSharedMem".to_string(),
+            "-Dfml.ignoreInvalidMinecraftCertificates=true".to_string(),
+            "-Dfml.ignorePatchDiscrepancies=true".to_string(),
+        ]);
+    }
     if input.config.debug {
         jvm_args.push("-Dorg.lwjgl.util.Debug=true".into());
         jvm_args.push("-Dorg.lwjgl.util.DebugLoader=true".into());
@@ -228,6 +240,16 @@ pub fn build(input: BuildInput<'_>) -> Result<LaunchPlan> {
             }
             substitute_all(&mut game_args, &vars);
         }
+    }
+    // The requested window size. Our GLFW shim reports the surface size, but
+    // old versions read these values before they call glfwCreateWindow.
+    if input.config.width > 0 && !game_args.iter().any(|a| a == "--width") {
+        game_args.extend([
+            "--width".into(),
+            input.config.width.to_string(),
+            "--height".into(),
+            input.config.height.to_string(),
+        ]);
     }
     if !game_args.iter().any(|a| a == "--username") {
         game_args.extend([

@@ -9,8 +9,27 @@
 use crate::{egl, overlay};
 use libc::{c_char, c_double, c_float, c_int, c_uint, c_void};
 use std::ffi::CString;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
+
+/// Render scale in f32 bits. 0 means 1.0 (full resolution).
+static RENDER_SCALE: AtomicU32 = AtomicU32::new(0);
+
+/// Sets the fraction of the surface that the game renders into. The GPU
+/// stretches the result, so a low scale raises the frame rate.
+pub fn set_render_scale(scale: f32) {
+    RENDER_SCALE.store(scale.clamp(0.25, 1.0).to_bits(), Ordering::SeqCst);
+}
+
+fn render_scale() -> f32 {
+    let bits = RENDER_SCALE.load(Ordering::SeqCst);
+    if bits == 0 {
+        1.0
+    } else {
+        f32::from_bits(bits)
+    }
+}
 
 pub const GLFW_TRUE: c_int = 1;
 pub const GLFW_FALSE: c_int = 0;
@@ -725,11 +744,12 @@ pub unsafe extern "C" fn glfwGetFramebufferSize(
     height: *mut c_int,
 ) {
     let (w, h) = egl::size();
+    let scale = render_scale();
     if !width.is_null() {
-        *width = w;
+        *width = ((w as f32 * scale).round() as c_int).max(1);
     }
     if !height.is_null() {
-        *height = h;
+        *height = ((h as f32 * scale).round() as c_int).max(1);
     }
 }
 

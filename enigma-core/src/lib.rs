@@ -11,6 +11,7 @@ pub mod files;
 pub mod launch;
 pub mod manifest;
 pub mod meta;
+pub mod options;
 
 pub use error::{Error, Result};
 
