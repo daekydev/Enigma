@@ -520,10 +520,18 @@ class MainActivity : Activity() {
     private fun start() {
         if (running) return
         saveSettings()
+        val requiredJava = JavaRuntime.suggest(selectedMcVersion()).java
+        val installedJava = JavaRuntime.installedJava(this)
         if (!JavaRuntime.installed(this) && !Assets.hasBundledRuntime(this)) {
             pendingStart = true
             showJavaDialog()
-            Toast.makeText(this, "Önce Java çalışma zamanı gerekli", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Java $requiredJava gerekli, önce Java çalışma zamanı kurun", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (installedJava != null && installedJava < requiredJava) {
+            pendingStart = true
+            showJavaDialog()
+            Toast.makeText(this, "Seçili sürüm Java $requiredJava istiyor, kurulu Java $installedJava. Doğru sürümü kurun.", Toast.LENGTH_LONG).show()
             return
         }
         if (!isGameInstalled()) {

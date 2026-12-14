@@ -406,6 +406,17 @@ fn run_game(
     let jre_home = prepared.jre_home.ok_or_else(|| {
         "Java çalışma zamanı bulunamadı. Launcher'da 'Java indir' ile bir sürüm kur.".to_string()
     })?;
+    if let (Some(required), Some(installed)) = (
+        prepared.details.java_version.as_ref().map(|j| j.major_version),
+        jvm::jre_major_version(&jre_home),
+    ) {
+        if required > 0 && installed < required {
+            return Err(format!(
+                "Java sürümü uyumsuz: bu oyun Java {} istiyor, kurulu Java {}. 'Java çalışma zamanı' düğmesinden doğru sürümü kurun.",
+                required, installed
+            ));
+        }
+    }
 
     set_status("Oyun başlatılıyor", 0.95);
     let account = enigma_core::auth::Account::offline(&config.username);

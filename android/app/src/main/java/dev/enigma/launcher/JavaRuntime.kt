@@ -35,22 +35,31 @@ object JavaRuntime {
     val versions = listOf(
         Version(8, "Java 8", "1.16.5 ve altı", "download_jre8", listOf("arm", "arm64", "x86", "x86_64")),
         Version(17, "Java 17", "1.17 – 1.20.4", "download_jre17", listOf("arm", "arm64", "x86", "x86_64")),
-        Version(21, "Java 21", "1.20.5 ve üstü", "download_jre21", listOf("arm", "arm64", "x86", "x86_64")),
-        Version(25, "Java 25", "en yeni, sadece arm64", "download_jre25", listOf("arm", "arm64")),
+        Version(21, "Java 21", "1.20.5 – 1.21.11", "download_jre21", listOf("arm", "arm64", "x86", "x86_64")),
+        Version(25, "Java 25", "26.1 ve üstü", "download_jre25", listOf("arm", "arm64")),
     )
 
     fun versionFor(java: Int): Version? = versions.firstOrNull { it.java == java }
 
     /** Java version a Minecraft version needs. Used as the suggested default. */
     fun suggest(minecraftVersion: String): Version {
-        val parts = minecraftVersion.split('.').mapNotNull { it.toIntOrNull() }
-        val minor = parts.getOrNull(1) ?: 0
-        val patch = parts.getOrNull(2) ?: 0
-        return when {
-            minor > 20 || (minor == 20 && patch >= 5) -> versionFor(21)!!
-            minor >= 17 -> versionFor(17)!!
-            else -> versionFor(8)!!
+        // Parse the leading numeric parts, so "26.1-snapshot-1" and "1.21.4"
+        // both resolve to their major/minor/patch numbers.
+        val nums = Regex("\\d+").findAll(minecraftVersion).mapNotNull { it.value.toIntOrNull() }.toList()
+        val major = nums.getOrElse(0) { 1 }
+        val minor = nums.getOrElse(1) { 0 }
+        val patch = nums.getOrElse(2) { 0 }
+        val java = when {
+            major >= 26 -> 25
+            major == 1 && (minor > 20 || (minor == 20 && patch >= 5)) -> 21
+            major == 1 && minor >= 18 -> 17
+            major == 1 && minor == 17 -> 16  // offered as 17 below when 16 is missing
+            major == 1 && minor >= 17 -> 17
+            else -> 8
         }
+        // Java 16 is not offered by the launcher; fall back to 17, which runs 1.17 fine.
+        val chosen = if (java == 16) 17 else java
+        return versionFor(chosen) ?: versionFor(21)!!
     }
 
     /** CPU name used in the file names: arm, arm64, x86 or x86_64. */

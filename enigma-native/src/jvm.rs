@@ -272,6 +272,32 @@ pub fn jvm_exists() -> bool {
     JVM_STARTED.load(Ordering::SeqCst)
 }
 
+/// Reads the major Java version from a JRE's `release` file.
+pub fn jre_major_version(jre_home: &Path) -> Option<u32> {
+    for candidate in [jre_home.join("release"), jre_home.join("jre").join("release")] {
+        if let Ok(text) = std::fs::read_to_string(&candidate) {
+            for line in text.lines() {
+                if let Some(rest) = line.strip_prefix("JAVA_VERSION=") {
+                    let value = rest.trim().trim_matches('"');
+                    let major = value.split('.').next()?.parse::<u32>().ok();
+                    if let Some(major) = major {
+                        // Old "1.8" style: the real major is the second number.
+                        if major == 1 {
+                            if let Some(second) = value.split('.').nth(1) {
+                                if let Ok(m) = second.parse::<u32>() {
+                                    return Some(m);
+                                }
+                            }
+                        }
+                        return Some(major);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Finds a JRE inside the app directory. CI can bundle one, users can drop one in.
 pub fn locate_jre(root: &Path) -> Option<PathBuf> {
     for candidate in [root.join("jre"), root.join("java"), root.join("runtime")] {
