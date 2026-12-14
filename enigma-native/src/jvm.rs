@@ -76,7 +76,7 @@ pub fn launch(spec: &JvmSpec) -> Result<(), String> {
     // Preload the JRE libraries that libnio.so depends on into the global
     // namespace. Setting LD_LIBRARY_PATH at runtime is too late for the
     // Android linker, but an explicit global dlopen makes them resolvable.
-    for name in ["libnet.so", "libjava.so", "libverify.so"] {
+    for name in ["libjava.so", "libnet.so", "libverify.so"] {
         let path = spec.jre_home.join("lib").join(name);
         if !path.is_file() {
             if name == "libnet.so" {
