@@ -75,12 +75,28 @@ Bunlar telif ve boyut nedeniyle depoda tutulmaz. Repo ayarlarinda
 | `JRE_URL` | arm64 Android OpenJDK arsivi (`.tar.xz` / `.tar.gz`) | `assets/jre/` (icinde `lib/server/libjvm.so`) |
 | `LWJGL_NATIVES_URL` | LWJGL 3 native `.zip` (Android icin derlenmis, en az `liblwjgl.so`) | `assets/natives/` |
 
-Degiskenler bos ise APK yine uretilir ve launcher acilir. Bu durumda Java
-calisma zamanini uygulamanin icinden kurabilirsin: **Java kur** dugmesi bir
-`.zip` dosyasi secer (ya da bir indirme adresi alir) ve JRE'yi
-`files/jre/` altina acar. Zip icinde `libjvm.so` olmali.
+Degiskenler bos ise APK yine uretilir ve launcher acilir.
 
-JRE'yi cihaza elle de koyabilirsin:
+### Java calisma zamani (uygulama kendi indirir)
+
+**Java indir** dugmesi surum listesi acar. Uygulama telefonun islemcisini
+(`arm64`, `arm`, `x86`, `x86_64`) kendisi bulur ve o islemciye uygun dosyayi
+indirir, `files/jre/` altina acar:
+
+| Java | Hangi Minecraft surumleri |
+| --- | --- |
+| Java 8 | 1.16.5 ve alti |
+| Java 17 | 1.17 - 1.20.4 |
+| Java 21 | 1.20.5 ve ustu |
+| Java 25 | en yeni, yalnizca arm64 / arm |
+
+Dosyalar `AngelAuraMC/angelauramc-openjdk-build` deposunun surumlerinden
+gelir (`jre8-android-arm64.tar.xz` gibi). Secilen oyun surumune gore dogru
+Java surumu listede "onerilen" olarak isaretlenir.
+
+Elle kurmak da mumkun: **Dosyadan kur** bir `.zip` / `.tar.xz` secmene izin
+verir, **Indirme adresinden kur** bir URL alir. Arsiv icinde `libjvm.so`
+olmali. Ya da dosyalari dogrudan koy:
 `/sdcard/Android/data/dev.enigma.launcher/files/jre/`.
 
 ## Launcher ozellikleri

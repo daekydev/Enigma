@@ -33,9 +33,9 @@ import java.net.URL
 import kotlin.concurrent.thread
 
 /**
- * Launcher window: pick a version, set game options, manage mods, press start,
- * and the Rust runtime takes over the surface. All game drawing and touch input
- * lives in native code.
+ * Launcher window: pick a version, set game options, manage mods, install a Java
+ * runtime, press start, and the Rust runtime takes over the surface. All game
+ * drawing and touch input lives in native code.
  */
 class MainActivity : Activity() {
 
@@ -43,7 +43,7 @@ class MainActivity : Activity() {
         const val REQ_MOD = 1001
         const val REQ_JRE = 1002
         val RESOLUTIONS = listOf("854x480", "1280x720", "1600x900", "1920x1080", "2400x1080")
-        val GRAPHICS = listOf("Degistirme", "Hizli (fast)", "Guzel (fancy)", "Fantezi (fabulous)")
+        val GRAPHICS = listOf("Değiştirme", "Hızlı (fast)", "Güzel (fancy)", "Fantezi (fabulous)")
         val SCALES = listOf(40, 50, 60, 70, 80, 90, 100)
         val FPS = listOf(30, 60, 90, 120, 144, 260)
     }
@@ -81,6 +81,7 @@ class MainActivity : Activity() {
 
     private var gameView: GameView? = null
     private var running = false
+    private var pendingStart = false
     private var poll: Runnable? = null
     private val versions = mutableListOf("1.21.4", "1.20.6", "1.20.1", "1.19.4", "1.18.2", "1.16.5", "1.12.2")
 
@@ -119,7 +120,7 @@ class MainActivity : Activity() {
     /** Shows why the native library could not be loaded. */
     private fun showStartupError(message: String) {
         val view = TextView(this).apply {
-            text = "Uygulama baslatilamadi.\n\n$message"
+            text = "Uygulama başlatılamadı.\n\n$message"
             setTextColor(Color.WHITE)
             setTextIsSelectable(true)
             textSize = 13f
@@ -136,7 +137,7 @@ class MainActivity : Activity() {
         val text = runCatching { file.readText() }.getOrNull() ?: return
         file.delete()
         AlertDialog.Builder(this)
-            .setTitle("Onceki acilis kapandi")
+            .setTitle("Önceki açılış kapandı")
             .setMessage(text.take(3000))
             .setPositiveButton("Tamam", null)
             .show()
@@ -186,9 +187,9 @@ class MainActivity : Activity() {
         }
 
         column.addView(text("ENIGMA", 30f, Color.parseColor("#4EC97E")))
-        column.addView(text("Minecraft Java on Android, native Rust runtime", 13f, Color.parseColor("#8A9A8F")))
+        column.addView(text("Android'de Minecraft Java, Rust ile yazılmış çalışma zamanı", 13f, Color.parseColor("#8A9A8F")))
 
-        column.addView(text("Kullanici adi"))
+        column.addView(text("Kullanıcı adı"))
         usernameField = EditText(this).apply {
             setText("Player")
             inputType = InputType.TYPE_CLASS_TEXT
@@ -196,15 +197,15 @@ class MainActivity : Activity() {
         }
         column.addView(usernameField)
 
-        column.addView(text("Surum"))
+        column.addView(text("Sürüm"))
         versionSpinner = spinner(versions)
         column.addView(versionSpinner)
 
-        column.addView(text("Mod yukleyici"))
+        column.addView(text("Mod yükleyici"))
         loaderSpinner = spinner(listOf("vanilla", "fabric", "quilt"))
         column.addView(loaderSpinner)
 
-        column.addView(text("Isleyici (renderer)"))
+        column.addView(text("Görüntüleyici (renderer)"))
         rendererSpinner = spinner(listOf("gles", "gl4es"))
         column.addView(rendererSpinner)
 
@@ -214,16 +215,16 @@ class MainActivity : Activity() {
         column.addView(ramSeek)
 
         // ------------------------------------------------ game settings
-        column.addView(header("Oyun ayarlari"))
+        column.addView(header("Oyun ayarları"))
         column.addView(text(
-            "Bu degerler oyun acilmadan once options.txt dosyasina yazilir. " +
-                "Oyun icinde degistirsen bile bir sonraki acilista bunlar gecerli olur.",
+            "Bu değerler oyun açılmadan önce options.txt dosyasına yazılır. " +
+                "Oyun içinde değiştirsen bile bir sonraki açılışta bunlar geçerli olur.",
             12f,
             Color.parseColor("#5F6F64")
         ))
 
         forceOptionsBox = CheckBox(this).apply {
-            text = "Ayarlari zorla yaz"
+            text = "Ayarları zorla yaz"
             setTextColor(Color.parseColor("#E8F5EC"))
             isChecked = true
         }
@@ -233,34 +234,34 @@ class MainActivity : Activity() {
         graphicsSpinner = spinner(GRAPHICS)
         column.addView(graphicsSpinner)
 
-        chunkLabel = text("Gorunum mesafesi: 12 chunk")
+        chunkLabel = text("Görüş mesafesi: 12 chunk")
         column.addView(chunkLabel)
-        chunkSeek = slider(32, 12) { value -> chunkLabel.text = "Gorunum mesafesi: $value chunk" }
+        chunkSeek = slider(32, 12) { value -> chunkLabel.text = "Görüş mesafesi: $value chunk" }
         column.addView(chunkSeek)
 
-        simLabel = text("Simulasyon mesafesi: 8 chunk")
+        simLabel = text("Simülasyon mesafesi: 8 chunk")
         column.addView(simLabel)
-        simSeek = slider(32, 8) { value -> simLabel.text = "Simulasyon mesafesi: $value chunk" }
+        simSeek = slider(32, 8) { value -> simLabel.text = "Simülasyon mesafesi: $value chunk" }
         column.addView(simSeek)
 
-        fpsLabel = text("Kare siniri: 60 FPS")
+        fpsLabel = text("FPS sınırı: 60 FPS")
         column.addView(fpsLabel)
-        fpsSeek = slider(FPS.size - 1, 1) { value -> fpsLabel.text = "Kare siniri: ${fpsText(value)}" }
+        fpsSeek = slider(FPS.size - 1, 1) { value -> fpsLabel.text = "FPS sınırı: ${fpsText(value)}" }
         column.addView(fpsSeek)
 
-        renderLabel = text("Isleme cozunurlugu: %100")
+        renderLabel = text("İşleme çözünürlüğü: %100")
         column.addView(renderLabel)
         renderSeek = slider(SCALES.size - 1, SCALES.size - 1) { value ->
-            renderLabel.text = "Isleme cozunurlugu: %${SCALES[value]}"
+            renderLabel.text = "İşleme çözünürlüğü: %${SCALES[value]}"
         }
         column.addView(renderSeek)
 
-        column.addView(text("Pencere cozunurlugu"))
+        column.addView(text("Pencere çözünürlüğü"))
         resolutionSpinner = spinner(RESOLUTIONS)
         column.addView(resolutionSpinner)
 
         optimizeBox = CheckBox(this).apply {
-            text = "Optimize et (AO, bulut, golge kapat, GC ayari)"
+            text = "Optimize et (AO, bulut, gölge kapalı, GC ayarı)"
             setTextColor(Color.parseColor("#E8F5EC"))
         }
         column.addView(optimizeBox)
@@ -268,13 +269,13 @@ class MainActivity : Activity() {
         // -------------------------------------------------------- mods
         column.addView(header("Modlar"))
         modsButton = Button(this).apply {
-            text = "Mod yonetimi"
+            text = "Mod yönetimi"
             setOnClickListener { showModsDialog() }
         }
         column.addView(modsButton)
 
         // ------------------------------------------------- java runtime
-        column.addView(header("Java calisma zamani"))
+        column.addView(header("Java çalışma zamanı"))
         javaButton = Button(this).apply {
             setOnClickListener { showJavaDialog() }
         }
@@ -288,7 +289,7 @@ class MainActivity : Activity() {
         column.addView(scaleSeek)
 
         startButton = Button(this).apply {
-            text = "BASLAT"
+            text = "BAŞLAT"
             setTextColor(Color.parseColor("#101014"))
             setBackgroundColor(Color.parseColor("#4EC97E"))
             setOnClickListener { start() }
@@ -308,8 +309,8 @@ class MainActivity : Activity() {
         column.addView(statusText)
 
         column.addView(text(
-            "Surum dosyalari ilk baslatmada indirilir. Java calisma zamani APK icinde gelmez; " +
-                "asagidaki 'Java kur' dugmesi ile bir JRE zip dosyasi sec.",
+            "Sürüm dosyaları ilk başlatmada indirilir. Java çalışma zamanı APK içinde gelmez; " +
+                "Java düğmesi ile sürümü seç, uygulama doğru olanı kendisi indirir.",
             12f,
             Color.parseColor("#5F6F64")
         ))
@@ -322,7 +323,7 @@ class MainActivity : Activity() {
 
     private fun fpsText(value: Int): String {
         val fps = FPS[value.coerceIn(0, FPS.size - 1)]
-        return if (fps >= 260) "sinirsiz" else "$fps FPS"
+        return if (fps >= 260) "sınırsız" else "$fps FPS"
     }
 
     private fun loadSettings() {
@@ -340,10 +341,10 @@ class MainActivity : Activity() {
         forceOptionsBox.isChecked = prefs.getBoolean("force_options", true)
         ramLabel.text = "RAM: ${(ramSeek.progress + 5) * 128} MB"
         scaleLabel.text = "Kontrol boyutu: ${"%.2f".format(0.6f + scaleSeek.progress * 0.1f)}x"
-        chunkLabel.text = "Gorunum mesafesi: ${chunkSeek.progress} chunk"
-        simLabel.text = "Simulasyon mesafesi: ${simSeek.progress} chunk"
-        fpsLabel.text = "Kare siniri: ${fpsText(fpsSeek.progress)}"
-        renderLabel.text = "Isleme cozunurlugu: %${SCALES[renderSeek.progress.coerceIn(0, SCALES.size - 1)]}"
+        chunkLabel.text = "Görüş mesafesi: ${chunkSeek.progress} chunk"
+        simLabel.text = "Simülasyon mesafesi: ${simSeek.progress} chunk"
+        fpsLabel.text = "FPS sınırı: ${fpsText(fpsSeek.progress)}"
+        renderLabel.text = "İşleme çözünürlüğü: %${SCALES[renderSeek.progress.coerceIn(0, SCALES.size - 1)]}"
         updateJavaButton()
         updateModsButton()
     }
@@ -404,8 +405,9 @@ class MainActivity : Activity() {
         if (running) return
         saveSettings()
         if (!JavaRuntime.installed(this) && !Assets.hasBundledRuntime(this)) {
+            pendingStart = true
             showJavaDialog()
-            Toast.makeText(this, "Once Java calisma zamani gerekli", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Önce Java çalışma zamanı gerekli", Toast.LENGTH_LONG).show()
             return
         }
         Native.nativeSetControls(0.6f + scaleSeek.progress * 0.1f, 0.55f)
@@ -414,7 +416,7 @@ class MainActivity : Activity() {
         val jreHome = JavaRuntime.jreDir(this).absolutePath
         thread(name = "enigma-prepare") {
             if (Assets.hasBundledRuntime(this) && !Assets.runtimeInstalled(this)) {
-                ui.post { statusBar.text = "Java calisma zamani kuruluyor..." }
+                ui.post { statusBar.text = "Java çalışma zamanı kuruluyor..." }
                 Assets.install(this, "jre", JavaRuntime.jreDir(this))
             }
             if (Assets.hasBundledNatives(this)) {
@@ -424,7 +426,7 @@ class MainActivity : Activity() {
             if (!started) {
                 ui.post {
                     showPanel()
-                    Toast.makeText(this, "Oyun baslatilamadi, log'a bak", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Oyun başlatılamadı, günlüğe bak", Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -441,7 +443,7 @@ class MainActivity : Activity() {
         }
         gameView?.visibility = View.VISIBLE
         statusBar.visibility = View.VISIBLE
-        statusBar.text = "Baslatiliyor..."
+        statusBar.text = "Başlatılıyor..."
         progressBar.visibility = View.VISIBLE
     }
 
@@ -465,7 +467,7 @@ class MainActivity : Activity() {
                     statusBar.text = message
                     progressBar.progress = (progress * 1000).toInt()
                     statusText.text = message
-                    if (progress >= 0.99 || (!active && message.startsWith("Oyun kapandi"))) {
+                    if (progress >= 0.99 || (!active && message.startsWith("Oyun kapandı"))) {
                         statusBar.visibility = View.GONE
                         progressBar.visibility = View.GONE
                     }
@@ -512,7 +514,7 @@ class MainActivity : Activity() {
 
     private fun updateModsButton() {
         if (!::modsButton.isInitialized) return
-        modsButton.text = "Mod yonetimi (${Mods.enabledCount(this)} acik)"
+        modsButton.text = "Mod yönetimi (${Mods.enabledCount(this)} açık)"
     }
 
     private fun showModsDialog() {
@@ -522,7 +524,7 @@ class MainActivity : Activity() {
             setPadding(32, 16, 32, 16)
         }
         if (mods.isEmpty()) {
-            column.addView(text("Mod yok. 'Mod ekle' ile bir .jar sec.", 13f, Color.parseColor("#8A9A8F")))
+            column.addView(text("Mod yok. 'Mod ekle' ile bir .jar seç.", 13f, Color.parseColor("#8A9A8F")))
         }
         lateinit var dialog: AlertDialog
         for (file in mods) {
@@ -532,13 +534,13 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER_VERTICAL
             }
             val name = TextView(this).apply {
-                text = (if (enabled) "[acik] " else "[kapali] ") + file.name.removeSuffix(".disabled")
+                text = (if (enabled) "[açık] " else "[kapalı] ") + file.name.removeSuffix(".disabled")
                 textSize = 13f
                 setTextColor(if (enabled) Color.parseColor("#E8F5EC") else Color.parseColor("#8A9A8F"))
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
             val toggle = Button(this).apply {
-                text = if (enabled) "Kapat" else "Ac"
+                text = if (enabled) "Kapat" else "Aç"
                 setOnClickListener {
                     Mods.setEnabled(file, !enabled)
                     dialog.dismiss()
@@ -596,7 +598,7 @@ class MainActivity : Activity() {
             val name = displayName(uri)
             val result = runCatching {
                 val stream = contentResolver.openInputStream(uri)
-                    ?: error("dosya acilamadi")
+                    ?: error("dosya açılamadı")
                 Mods.install(this, name, stream)
             }
             ui.post {
@@ -615,56 +617,158 @@ class MainActivity : Activity() {
 
     private fun updateJavaButton() {
         if (!::javaButton.isInitialized) return
-        javaButton.text = if (JavaRuntime.installed(this)) "Java kurulu (degistir)" else "Java kur (JRE zip sec)"
+        val installed = JavaRuntime.installedJava(this)
+        javaButton.text = when {
+            installed != null -> "Java $installed kurulu (değiştir)"
+            JavaRuntime.installed(this) -> "Java kurulu (değiştir)"
+            else -> "Java indir (sürüm seç)"
+        }
     }
 
+    /** Lists the Java versions; one tap downloads and installs the right one. */
     private fun showJavaDialog() {
-        val message = if (JavaRuntime.installed(this)) {
-            "Java calisma zamani kurulu."
-        } else {
-            "Java calisma zamani kurulu degil. Oyun icin bir Android JRE zip dosyasi gerekir.\n\n" +
-                "Telefonundan bir zip sec veya bir indirme adresi gir."
+        val installed = JavaRuntime.installedJava(this)
+        val suggested = JavaRuntime.suggest(versionSpinner.selectedItem?.toString() ?: "1.21.4")
+        val abi = JavaRuntime.deviceAbi()
+
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 16, 32, 16)
         }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Java calisma zamani")
-            .setMessage(message)
-            .setPositiveButton("Zip sec", null)
-            .setNeutralButton("URL indir", null)
+        column.addView(text(
+            if (installed != null) {
+                "Kurulu: Java $installed. Başka bir sürüm seçersen eskisinin yerine kurulur."
+            } else {
+                "Henüz Java kurulu değil. Cihazına uygun sürümü seç, uygulama indirip kurar."
+            },
+            13f,
+            Color.parseColor("#8A9A8F")
+        ))
+        column.addView(text("Cihaz: $abi · Seçili oyun sürümü için önerilen: Java ${suggested.java}", 12f, Color.parseColor("#5F6F64")))
+
+        lateinit var dialog: AlertDialog
+        for (version in JavaRuntime.versions) {
+            val supported = JavaRuntime.available(version)
+            val mark = when {
+                installed == version.java -> " (kurulu)"
+                version.java == suggested.java -> " (önerilen)"
+                else -> ""
+            }
+            val button = Button(this).apply {
+                text = "${version.label} — ${version.note}$mark"
+                isEnabled = supported
+                setOnClickListener {
+                    dialog.dismiss()
+                    installJre(version)
+                }
+            }
+            column.addView(button)
+            if (!supported) {
+                column.addView(text("Bu cihaz ($abi) için ${version.label} sürümü yok.", 11f, Color.parseColor("#5F6F64")))
+            }
+        }
+
+        column.addView(Button(this).apply {
+            text = "Dosyadan kur (.zip / .tar.xz)"
+            setOnClickListener {
+                dialog.dismiss()
+                pick(REQ_JRE)
+            }
+        })
+        column.addView(Button(this).apply {
+            text = "İndirme adresinden kur"
+            setOnClickListener {
+                dialog.dismiss()
+                askJreUrl()
+            }
+        })
+
+        dialog = AlertDialog.Builder(this)
+            .setTitle("Java sürümü")
+            .setView(ScrollView(this).apply { addView(column) })
             .setNegativeButton("Kapat", null)
             .create()
         dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { pick(REQ_JRE) }
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-            dialog.dismiss()
-            askJreUrl()
-        }
     }
 
     private fun askJreUrl() {
         val field = EditText(this).apply {
-            hint = "https://.../jre.zip"
+            hint = "https://.../jre.tar.xz"
             inputType = InputType.TYPE_TEXT_VARIATION_URI
             setTextColor(Color.WHITE)
         }
         AlertDialog.Builder(this)
-            .setTitle("JRE indirme adresi")
+            .setTitle("Java indirme adresi")
             .setView(field)
-            .setPositiveButton("Indir") { _, _ ->
+            .setPositiveButton("İndir") { _, _ ->
                 val url = field.text.toString().trim()
                 if (url.isNotEmpty()) installJreFromUrl(url)
             }
-            .setNegativeButton("Vazgec", null)
+            .setNegativeButton("Vazgeç", null)
             .show()
     }
 
     private fun progressDialog(title: String): AlertDialog {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 16, 32, 16)
+        }
+        val message = TextView(this).apply {
+            text = "Başlıyor..."
+            setTextColor(Color.parseColor("#E8F5EC"))
+            textSize = 13f
+        }
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+        }
+        column.addView(message)
+        column.addView(bar)
         val dialog = AlertDialog.Builder(this)
             .setTitle(title)
-            .setMessage("Basliyor...")
+            .setView(column)
             .setCancelable(false)
             .create()
         dialog.show()
+        progressViews[dialog] = message to bar
         return dialog
+    }
+
+    private val progressViews = mutableMapOf<AlertDialog, Pair<TextView, ProgressBar>>()
+
+    private fun showProgress(dialog: AlertDialog, message: String) {
+        val views = progressViews[dialog] ?: return
+        views.first.text = message
+        val percent = Regex("%(\\d+)").find(message)?.groupValues?.get(1)?.toIntOrNull()
+        if (percent != null) views.second.progress = percent
+    }
+
+    private fun finishProgress(dialog: AlertDialog) {
+        progressViews.remove(dialog)
+        dialog.dismiss()
+    }
+
+    private fun installJre(version: JavaRuntime.Version) {
+        val dialog = progressDialog("${version.label} kuruluyor")
+        thread(name = "enigma-jre") {
+            val result = runCatching {
+                JavaRuntime.download(this, version) { message ->
+                    ui.post { showProgress(dialog, message) }
+                }
+            }
+            ui.post {
+                finishProgress(dialog)
+                updateJavaButton()
+                val message = result.fold(
+                    onSuccess = { lib ->
+                        if (lib != null) "${version.label} kuruldu" else "Arşivde Java bulunamadı"
+                    },
+                    onFailure = { "Java kurulamadı: ${it.message}" }
+                )
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                continuePendingStart(result.getOrNull() != null)
+            }
+        }
     }
 
     private fun installJreFromUrl(url: String) {
@@ -672,19 +776,20 @@ class MainActivity : Activity() {
         thread(name = "enigma-jre") {
             val result = runCatching {
                 JavaRuntime.installFromUrl(this, url) { message ->
-                    ui.post { dialog.setMessage(message) }
+                    ui.post { showProgress(dialog, message) }
                 }
             }
             ui.post {
-                dialog.dismiss()
+                finishProgress(dialog)
                 updateJavaButton()
                 val message = result.fold(
                     onSuccess = { lib ->
-                        if (lib != null) "Java kuruldu: ${lib.parentFile?.name}" else "Zip icinde Java bulunamadi"
+                        if (lib != null) "Java kuruldu" else "Arşivde Java bulunamadı"
                     },
-                    onFailure = { "Java kurulamadi: ${it.message}" }
+                    onFailure = { "Java kurulamadı: ${it.message}" }
                 )
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                continuePendingStart(result.getOrNull() != null)
             }
         }
     }
@@ -694,23 +799,34 @@ class MainActivity : Activity() {
         thread(name = "enigma-jre") {
             val result = runCatching {
                 val stream = contentResolver.openInputStream(uri)
-                    ?: error("dosya acilamadi")
-                JavaRuntime.installZip(this, stream) { message ->
-                    ui.post { dialog.setMessage(message) }
-                }
+                    ?: error("dosya açılamadı")
+                val name = displayName(uri)
+                val file = File(cacheDir, name.ifBlank { "jre.zip" })
+                file.outputStream().use { out -> stream.use { it.copyTo(out, 64 * 1024) } }
+                JavaRuntime.installFile(this, file) { message ->
+                    ui.post { showProgress(dialog, message) }
+                }.also { file.delete() }
             }
             ui.post {
-                dialog.dismiss()
+                finishProgress(dialog)
                 updateJavaButton()
                 val message = result.fold(
                     onSuccess = { lib ->
-                        if (lib != null) "Java kuruldu: ${lib.parentFile?.name}" else "Zip icinde Java bulunamadi"
+                        if (lib != null) "Java kuruldu" else "Arşivde Java bulunamadı"
                     },
-                    onFailure = { "Java kurulamadi: ${it.message}" }
+                    onFailure = { "Java kurulamadı: ${it.message}" }
                 )
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                continuePendingStart(result.getOrNull() != null)
             }
         }
+    }
+
+    /** Starts the game when the player pressed Başlat before installing Java. */
+    private fun continuePendingStart(success: Boolean) {
+        if (!pendingStart) return
+        pendingStart = false
+        if (success) start()
     }
 
     @Deprecated("Plain Activity, no AndroidX")

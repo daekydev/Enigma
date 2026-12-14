@@ -30,7 +30,7 @@ object Native {
                 System.load(file.absolutePath)
                 return
             } catch (second: Throwable) {
-                loadError = "libenigma.so yuklenemedi.\n" +
+                loadError = "libenigma.so yüklenemedi.\n" +
                     "paket yolu: ${first.message}\n" +
                     "dosya ${file.absolutePath}: ${second.message}"
             }

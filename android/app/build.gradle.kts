@@ -49,3 +49,8 @@ android {
         }
     }
 }
+
+dependencies {
+    // Unpacks the .tar.xz Java runtime the launcher downloads.
+    implementation("org.tukaani:xz:1.10")
+}

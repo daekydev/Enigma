@@ -217,13 +217,13 @@ pub extern "system" fn Java_dev_enigma_launcher_Native_nativeStartGame(
 ) -> jboolean {
     init_logging();
     let Some(state) = app() else {
-        set_status("Uygulama baslatilmadi", 0.0);
+        set_status("Uygulama başlatılmadı", 0.0);
         return JNI_FALSE;
     };
     let config_text = unsafe { read_string(&env, &config_json) }.unwrap_or_default();
     let jre = PathBuf::from(unsafe { read_string(&env, &jre_home) }.unwrap_or_default());
     if jvm::jvm_exists() {
-        set_status("Oyun zaten calisiyor", 1.0);
+        set_status("Oyun zaten çalışıyor", 1.0);
         return JNI_FALSE;
     }
     if status().lock().unwrap().running {
@@ -239,7 +239,7 @@ pub extern "system" fn Java_dev_enigma_launcher_Native_nativeStartGame(
         .spawn(move || {
             let result = run_game(&config_text, &files, &natives, &jre);
             match result {
-                Ok(()) => set_status("Oyun kapandi", 1.0),
+                Ok(()) => set_status("Oyun kapandı", 1.0),
                 Err(e) => {
                     log::error!("launch failed: {e}");
                     set_status(format!("Hata: {e}"), 0.0);
@@ -254,7 +254,7 @@ pub extern "system" fn Java_dev_enigma_launcher_Native_nativeStartGame(
 fn run_game(config_text: &str, files: &PathBuf, natives: &PathBuf, jre: &PathBuf) -> Result<(), String> {
     let config: GameConfig = serde_json::from_str(config_text)
         .map_err(|e| format!("ayar dosyasi okunamadi: {e}"))?;
-    set_status("Hazirlanıyor", 0.02);
+    set_status("Hazırlanıyor", 0.02);
     let dirs = GameDirs::new(config.game_dir.clone());
     dirs.create().map_err(|e| e.to_string())?;
     crate::glfw::set_render_scale(config.render_scale);
@@ -271,7 +271,7 @@ fn run_game(config_text: &str, files: &PathBuf, natives: &PathBuf, jre: &PathBuf
     } else {
         jvm::locate_jre(files)
             .ok_or_else(|| {
-                "Java calisma zamani bulunamadi. Launcher'da 'Java kur' ile bir JRE sec."
+                "Java çalışma zamanı bulunamadı. Launcher'da 'Java indir' ile bir sürüm kur."
                     .to_string()
             })?
     };
@@ -286,17 +286,17 @@ fn run_game(config_text: &str, files: &PathBuf, natives: &PathBuf, jre: &PathBuf
     let loader = Loader::parse(&config.loader);
     let version_id = if loader == Loader::Vanilla {
         if !dirs.version_json(&config.version).is_file() {
-            set_status("Surum listesi aliniyor", 0.05);
+            set_status("Sürüm listesi alınıyor", 0.05);
             installer
                 .write_vanilla_profile(&config.version)
                 .map_err(|e| e.to_string())?;
         }
         config.version.clone()
     } else {
-        set_status("Mod yukleyici kuruluyor", 0.05);
+        set_status("Mod yükleyici kuruluyor", 0.05);
         installer
             .write_loader_profile(&config.version, loader, &|p: &Progress| {
-                set_status(format!("Mod yukleyici: {}", p.current), 0.08);
+                set_status(format!("Mod yükleyici: {}", p.current), 0.08);
             })
             .map_err(|e| e.to_string())?
     };
@@ -317,7 +317,7 @@ fn run_game(config_text: &str, files: &PathBuf, natives: &PathBuf, jre: &PathBuf
         })
         .map_err(|e| e.to_string())?;
 
-    set_status("Oyun baslatiliyor", 0.95);
+    set_status("Oyun başlatılıyor", 0.95);
     let account = enigma_core::auth::Account::offline(&config.username);
     let gl_lib = match config.renderer.as_str() {
         "gl4es" => "libgl4es.so",
@@ -337,7 +337,7 @@ fn run_game(config_text: &str, files: &PathBuf, natives: &PathBuf, jre: &PathBuf
     })
     .map_err(|e| e.to_string())?;
 
-    set_status("Minecraft aciliyor", 0.98);
+    set_status("Minecraft açılıyor", 0.98);
     let spec = JvmSpec {
         jre_home,
         classpath: plan.classpath,
