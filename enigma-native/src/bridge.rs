@@ -439,7 +439,7 @@ fn run_game(
             "/vendor/lib/libvulkan.so".into(),
             "/vendor/lib/libvulkan.so.1".into(),
         ];
-        for dir in ["/system/lib64", "/system/lib", "/vendor/lib64", "/vendor/lib"] {
+        for dir in ["/system/lib64", "/system/lib", "/vendor/lib64", "/vendor/lib", "/odm/lib64", "/odm/lib", "/product/lib64", "/product/lib"] {
             if let Ok(entries) = std::fs::read_dir(dir) {
                 for entry in entries.flatten() {
                     let name = entry.file_name().to_string_lossy().to_string();
