@@ -21,6 +21,21 @@ pub struct GameConfig {
     pub control_opacity: f32,
     pub sensitivity: f32,
     pub debug: bool,
+    /// Render resolution as a fraction of the surface (0.3 - 1.0).
+    /// 1.0 renders at full resolution, 0.5 at half, which lifts FPS a lot.
+    pub render_scale: f32,
+    /// Write `options.txt` before launch, so the game starts with these values.
+    pub force_options: bool,
+    /// Chunk view distance. 0 keeps the value the player set in game.
+    pub render_distance: u32,
+    /// Chunk simulation distance. 0 keeps the in-game value.
+    pub simulation_distance: u32,
+    /// FPS limit. 0 keeps the in-game value, 260 means unlimited.
+    pub max_fps: u32,
+    /// Graphics preset: 0 fast, 1 fancy, 2 fabulous. None keeps the in-game value.
+    pub graphics: Option<u32>,
+    /// Adds extra JVM flags that help low-memory ARM devices.
+    pub optimize: bool,
 }
 
 impl Default for GameConfig {
@@ -39,6 +54,13 @@ impl Default for GameConfig {
             control_opacity: 0.55,
             sensitivity: 1.0,
             debug: false,
+            render_scale: 1.0,
+            force_options: false,
+            render_distance: 0,
+            simulation_distance: 0,
+            max_fps: 0,
+            graphics: None,
+            optimize: false,
         }
     }
 }

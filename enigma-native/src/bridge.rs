@@ -257,6 +257,12 @@ fn run_game(config_text: &str, files: &PathBuf, natives: &PathBuf, jre: &PathBuf
     set_status("Hazirlanıyor", 0.02);
     let dirs = GameDirs::new(config.game_dir.clone());
     dirs.create().map_err(|e| e.to_string())?;
+    crate::glfw::set_render_scale(config.render_scale);
+    match enigma_core::options::apply(&config.game_dir, &config) {
+        Ok(keys) if !keys.is_empty() => log::info!("forced options: {}", keys.join(", ")),
+        Ok(_) => {}
+        Err(e) => log::warn!("options.txt yazilamadi: {e}"),
+    }
     std::fs::create_dir_all(natives).map_err(|e| e.to_string())?;
     jvm::redirect_stdout(&dirs.logs().join("latest.log"));
 
@@ -264,7 +270,10 @@ fn run_game(config_text: &str, files: &PathBuf, natives: &PathBuf, jre: &PathBuf
         jre.clone()
     } else {
         jvm::locate_jre(files)
-            .ok_or_else(|| "Java calisma zamani bulunamadi (jre klasoru yok)".to_string())?
+            .ok_or_else(|| {
+                "Java calisma zamani bulunamadi. Launcher'da 'Java kur' ile bir JRE sec."
+                    .to_string()
+            })?
     };
 
     let http = HttpClient::new();

@@ -16,7 +16,7 @@ katmani Rust'tadir.
 | Dokunmatik kontroller (joystick, bakis, tuslar, hotbar) | Rust + GLES cizim | Yazildi, cihazda test edilmedi |
 | JVM baslatma (`JNI_CreateJavaVM`, `libjvm.so` icinden `dlopen` ile) | Rust | Yazildi, cihazda test edilmedi |
 | `libopenal.so` yerine sessiz stub | Rust | Ses yok, oyunun acilmasi icin |
-| Launcher arayuzu | Kotlin | Yazildi, derlenmedi |
+| Launcher arayuzu, mod yonetimi, JRE kurulumu | Kotlin | Yazildi, derlenmedi |
 | APK build | GitHub Actions | `.github/workflows/android.yml` |
 
 ## Mimari
@@ -44,6 +44,7 @@ enigma-core  (saf Rust, Android'den bagimsiz)
    |- download.rs  paralel indirme, sha1
    |- auth.rs      cevrimdisi hesap (Microsoft icin iskelet)
    |- config.rs    kullanici ayarlari
+   |- options.rs   options.txt zorunlu degerleri (chunk, FPS, grafik)
 ```
 
 Minecraft hala Java bytecode'dur; bu yuzden cihazda bir Android OpenJDK calisir.
@@ -74,11 +75,41 @@ Bunlar telif ve boyut nedeniyle depoda tutulmaz. Repo ayarlarinda
 | `JRE_URL` | arm64 Android OpenJDK arsivi (`.tar.xz` / `.tar.gz`) | `assets/jre/` (icinde `lib/server/libjvm.so`) |
 | `LWJGL_NATIVES_URL` | LWJGL 3 native `.zip` (Android icin derlenmis, en az `liblwjgl.so`) | `assets/natives/` |
 
-Bu iki degisken bos ise APK yine uretilir, launcher acilir, surum listesi gelir,
-ama oyun baslamaz: uygulama "Java calisma zamani bulunamadi" der.
+Degiskenler bos ise APK yine uretilir ve launcher acilir. Bu durumda Java
+calisma zamanini uygulamanin icinden kurabilirsin: **Java kur** dugmesi bir
+`.zip` dosyasi secer (ya da bir indirme adresi alir) ve JRE'yi
+`files/jre/` altina acar. Zip icinde `libjvm.so` olmali.
 
-Kendi JRE'ni cihaza da koyabilirsin:
+JRE'yi cihaza elle de koyabilirsin:
 `/sdcard/Android/data/dev.enigma.launcher/files/jre/`.
+
+## Launcher ozellikleri
+
+### Oyun ayarlari (zorla yaz)
+
+Her baslatmada `files/game/options.txt` dosyasina su degerler yazilir. Oyun
+icinde degistirsen bile bir sonraki acilista launcher'in degeri gecerli olur:
+
+| Ayar | Ne yapar |
+| --- | --- |
+| Gorunum mesafesi | Kac chunk ilerisi cizilir (`renderDistance`) |
+| Simulasyon mesafesi | Kac chunk'ta mob/redstone isler (`simulationDistance`) |
+| Kare siniri | `maxFps`; 260 = sinirsiz |
+| Grafik | `graphicsMode`: hizli / guzel / fantezi |
+| Optimize et | AO, bulut, golge, parca ve mipmap kapatir; JVM GC ayarlarini ekler |
+| Isleme cozunurlugu | Oyunu yuzeyin %40-%100'unde cizer, GPU buyutur; FPS artar |
+| Pencere cozunurlugu | `--width` / `--height` oyun argumanlari |
+
+### Mod yonetimi
+
+**Mod yonetimi** dugmesi `files/game/mods` klasorunu listeler. Her mod icin:
+
+* **Mod ekle**: telefondan bir `.jar` secer ve klasore kopyalar.
+* **Kapat / Ac**: dosyayi `.jar.disabled` olarak yeniden adlandirir. Oyun
+  kapali modu yuklemez.
+* **Sil**: dosyayi kaldirir.
+
+Modlar icin surum seciminde `fabric` veya `quilt` yukleyici gerekir.
 
 ## Cihazda test
 
