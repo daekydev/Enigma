@@ -442,6 +442,9 @@ fn run_game(
             PathBuf::from("/vendor/lib64/libvulkan.so.1"),
             PathBuf::from("/vendor/lib/libvulkan.so"),
             PathBuf::from("/vendor/lib/libvulkan.so.1"),
+            PathBuf::from("/apex/com.android.vndk.current/lib64/libvulkan.so"),
+            PathBuf::from("/apex/com.android.vndk.current/lib64/libvulkan.so.1"),
+            PathBuf::from("/apex/com.android.vndk.v30/lib64/libvulkan.so"),
         ];
         fn walk(dir: &str, depth: usize, out: &mut Vec<PathBuf>) {
             if depth == 0 {
@@ -461,7 +464,30 @@ fn run_game(
             }
         }
         for root in ["/system", "/vendor", "/odm", "/product", "/apex"] {
-            walk(root, 4, &mut candidates);
+            walk(root, 5, &mut candidates);
+        }
+        // Fallback: ask the dynamic linker where libvulkan lives, if anywhere.
+        for name in ["libvulkan.so", "libvulkan.so.1"] {
+            let cname = std::ffi::CString::new(name).unwrap();
+            let handle = unsafe { libc::dlopen(cname.as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD) };
+            let handle = if handle.is_null() {
+                unsafe { libc::dlopen(cname.as_ptr(), libc::RTLD_NOW) }
+            } else {
+                handle
+            };
+            if !handle.is_null() {
+                // Read /proc/self/maps for the loaded path.
+                if let Ok(maps) = std::fs::read_to_string("/proc/self/maps") {
+                    for line in maps.lines() {
+                        if line.contains("libvulkan") {
+                            if let Some(path) = line.split_whitespace().nth(5) {
+                                candidates.push(PathBuf::from(path));
+                            }
+                        }
+                    }
+                }
+                unsafe { libc::dlclose(handle) };
+            }
         }
         // Prefer a real file (not a broken symlink) and a non-zero size.
         candidates.retain(|p| p.is_file() && std::fs::metadata(p).map(|m| m.len() > 0).unwrap_or(false));

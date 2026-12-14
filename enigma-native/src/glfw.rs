@@ -155,6 +155,7 @@ pub struct Callbacks {
     pub error: Option<extern "C" fn(c_int, *const c_char)>,
     pub key: Option<extern "C" fn(*mut GLFWwindow, c_int, c_int, c_int, c_int)>,
     pub char_: Option<extern "C" fn(*mut GLFWwindow, c_uint)>,
+    pub char_mods: Option<extern "C" fn(*mut GLFWwindow, c_uint, c_int)>,
     pub cursor_pos: Option<extern "C" fn(*mut GLFWwindow, c_double, c_double)>,
     pub cursor_enter: Option<extern "C" fn(*mut GLFWwindow, c_int)>,
     pub mouse_button: Option<extern "C" fn(*mut GLFWwindow, c_int, c_int, c_int)>,
@@ -913,7 +914,7 @@ pub unsafe extern "C" fn glfwGetWindowUserPointer(_window: *mut GLFWwindow) -> *
 macro_rules! set_callback {
     ($name:ident, $field:ident, $ty:ty) => {
         #[no_mangle]
-        pub unsafe extern "C" fn $name(cb: Option<$ty>) -> Option<$ty> {
+        pub unsafe extern "C" fn $name(_window: *mut GLFWwindow, cb: Option<$ty>) -> Option<$ty> {
             let mut s = st().lock().unwrap();
             std::mem::replace(&mut s.callbacks.$field, cb)
         }
@@ -922,6 +923,7 @@ macro_rules! set_callback {
 
 set_callback!(glfwSetKeyCallback, key, extern "C" fn(*mut GLFWwindow, c_int, c_int, c_int, c_int));
 set_callback!(glfwSetCharCallback, char_, extern "C" fn(*mut GLFWwindow, c_uint));
+set_callback!(glfwSetCharModsCallback, char_mods, extern "C" fn(*mut GLFWwindow, c_uint, c_int));
 set_callback!(glfwSetCursorPosCallback, cursor_pos, extern "C" fn(*mut GLFWwindow, c_double, c_double));
 set_callback!(glfwSetCursorEnterCallback, cursor_enter, extern "C" fn(*mut GLFWwindow, c_int));
 set_callback!(glfwSetMouseButtonCallback, mouse_button, extern "C" fn(*mut GLFWwindow, c_int, c_int, c_int));
@@ -934,10 +936,18 @@ set_callback!(glfwSetWindowCloseCallback, window_close, extern "C" fn(*mut GLFWw
 set_callback!(glfwSetWindowRefreshCallback, window_refresh, extern "C" fn(*mut GLFWwindow));
 set_callback!(glfwSetWindowContentScaleCallback, content_scale, extern "C" fn(*mut GLFWwindow, c_float, c_float));
 set_callback!(glfwSetDropCallback, drop, extern "C" fn(*mut GLFWwindow, c_int, *const *const c_char));
-set_callback!(glfwSetJoystickCallback, joystick, extern "C" fn(c_int, c_int));
+
+#[no_mangle]
+pub unsafe extern "C" fn glfwSetJoystickCallback(
+    cb: Option<extern "C" fn(c_int, c_int)>,
+) -> Option<extern "C" fn(c_int, c_int)> {
+    let mut s = st().lock().unwrap();
+    std::mem::replace(&mut s.callbacks.joystick, cb)
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn glfwSetWindowIconifyCallback(
+    _window: *mut GLFWwindow,
     _cb: Option<extern "C" fn(*mut GLFWwindow, c_int)>,
 ) -> Option<extern "C" fn(*mut GLFWwindow, c_int)> {
     None
@@ -945,6 +955,7 @@ pub unsafe extern "C" fn glfwSetWindowIconifyCallback(
 
 #[no_mangle]
 pub unsafe extern "C" fn glfwSetWindowMaximizeCallback(
+    _window: *mut GLFWwindow,
     _cb: Option<extern "C" fn(*mut GLFWwindow, c_int)>,
 ) -> Option<extern "C" fn(*mut GLFWwindow, c_int)> {
     None
