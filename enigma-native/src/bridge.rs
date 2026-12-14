@@ -419,6 +419,26 @@ fn run_game(
     }
 
     set_status("Oyun başlatılıyor", 0.95);
+    // Make relative paths (such as Minecraft's `logs/latest.log`) resolve to the
+    // game directory instead of the process root.
+    let _ = std::env::set_current_dir(&prepared.dirs.root);
+    // Best-effort: expose the system Vulkan loader under the name Minecraft asks for.
+    let natives_dir = prepared.natives.clone();
+    let _ = std::fs::create_dir_all(&natives_dir);
+    let vk_dst = natives_dir.join("libvulkan.so.1");
+    if !vk_dst.exists() {
+        for src in [
+            "/system/lib64/libvulkan.so",
+            "/system/lib/libvulkan.so",
+            "/vendor/lib64/libvulkan.so",
+        ] {
+            let src = std::path::Path::new(src);
+            if src.is_file() {
+                let _ = std::fs::copy(src, &vk_dst);
+                break;
+            }
+        }
+    }
     let account = enigma_core::auth::Account::offline(&config.username);
     let gl_lib = match config.renderer.as_str() {
         "gl4es" => "libgl4es.so",

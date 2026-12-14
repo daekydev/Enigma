@@ -85,7 +85,21 @@ pub fn build(input: BuildInput<'_>) -> Result<LaunchPlan> {
             continue;
         }
         // Native parts are supplied by Enigma itself; never download Mojang's.
+        // Modern version JSONs (26.x) list natives as separate coordinates such
+        // as `org.lwjgl:lwjgl:3.4.1:natives-linux`, without a `natives` field,
+        // so check the classifier and the artifact path as well.
         if lib.natives.is_some() {
+            continue;
+        }
+        if lib.name.split(':').nth(3).map_or(false, |c| c.starts_with("natives")) {
+            continue;
+        }
+        if lib
+            .downloads
+            .artifact
+            .as_ref()
+            .map_or(false, |a| a.path.contains("-natives-"))
+        {
             continue;
         }
         let artifact = match lib.downloads.artifact.clone() {
