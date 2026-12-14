@@ -427,15 +427,29 @@ fn run_game(
     let _ = std::fs::create_dir_all(&natives_dir);
     let vk_dst = natives_dir.join("libvulkan.so.1");
     if !vk_dst.exists() {
-        for src in [
-            "/system/lib64/libvulkan.so",
-            "/system/lib64/libvulkan.so.1",
-            "/system/lib/libvulkan.so",
-            "/system/lib/libvulkan.so.1",
-            "/vendor/lib64/libvulkan.so",
-            "/vendor/lib64/libvulkan.so.1",
-            "/vendor/lib/libvulkan.so",
-        ] {
+        // Try common Android system/vendor locations, then any file named
+        // libvulkan*.so we can find in those directories.
+        let mut candidates: Vec<String> = vec![
+            "/system/lib64/libvulkan.so".into(),
+            "/system/lib64/libvulkan.so.1".into(),
+            "/system/lib/libvulkan.so".into(),
+            "/system/lib/libvulkan.so.1".into(),
+            "/vendor/lib64/libvulkan.so".into(),
+            "/vendor/lib64/libvulkan.so.1".into(),
+            "/vendor/lib/libvulkan.so".into(),
+            "/vendor/lib/libvulkan.so.1".into(),
+        ];
+        for dir in ["/system/lib64", "/system/lib", "/vendor/lib64", "/vendor/lib"] {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.starts_with("libvulkan") && name.ends_with(".so") {
+                        candidates.push(entry.path().display().to_string());
+                    }
+                }
+            }
+        }
+        for src in &candidates {
             let src = std::path::Path::new(src);
             if src.is_file() {
                 if std::fs::copy(src, &vk_dst).is_ok() {

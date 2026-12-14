@@ -107,12 +107,18 @@ jobs:
           unzip -o /tmp/lwjgl.zip -d /tmp/lwjgl
           find /tmp/lwjgl -name "*.so" -exec cp {} android/app/src/main/assets/natives/ \;
           # Minecraft's file dialogs need the tinyfd native, which the Anmican
-          # bundle omits. Pull it from the official LWJGL 3.4.3 native jar.
-          TINYFD_URL="https://repo1.maven.org/maven2/org/lwjgl/lwjgl-tinyfd/3.4.3/lwjgl-tinyfd-3.4.3-natives-linux-arm64.jar"
-          curl -fL "$TINYFD_URL" -o /tmp/tinyfd.jar
-          rm -rf /tmp/tinyfd && mkdir -p /tmp/tinyfd
-          unzip -o /tmp/tinyfd.jar -d /tmp/tinyfd >/dev/null
-          find /tmp/tinyfd -name "liblwjgl_tinyfd.so" -exec cp {} android/app/src/main/assets/natives/ \;
+          # bundle omits. The official LWJGL jar ships a glibc-linked .so that
+          # cannot load on Android (bionic), so build a small bionic stub that
+          # exports no symbols but lets LWJGL's dlopen succeed. File dialogs
+          # are never used by the launcher, so a no-op stub is enough.
+          STUB_SRC=/tmp/tinyfd_stub.c
+          printf '%s\n' '/* bionic stub for liblwjgl_tinyfd.so */' 'int tinyfd_stub(void) { return 0; }' > "$STUB_SRC"
+          NDK="$ANDROID_NDK_HOME"
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$TOOLCHAIN/aarch64-linux-android26-clang" -shared -o /tmp/liblwjgl_tinyfd_arm64.so "$STUB_SRC"
+          cp /tmp/liblwjgl_tinyfd_arm64.so android/app/src/main/assets/natives/liblwjgl_tinyfd.so
+          # x86_64 stub (best effort; other LWJGL natives are arm64-only)
+          "$TOOLCHAIN/x86_64-linux-android26-clang" -shared -o /tmp/liblwjgl_tinyfd_x86.so "$STUB_SRC" 2>/dev/null || true
           ls android/app/src/main/assets/natives
 
       - name: Gradle
