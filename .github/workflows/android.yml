@@ -115,10 +115,10 @@ jobs:
           STUB_SRC=$GITHUB_WORKSPACE/native/tinyfd_stub.c
           NDK="$ANDROID_NDK_HOME"
           TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          "$TOOLCHAIN/aarch64-linux-android26-clang" -shared -o /tmp/liblwjgl_tinyfd_arm64.so "$STUB_SRC"
+          "$TOOLCHAIN/aarch64-linux-android26-clang" -shared -fPIC -o /tmp/liblwjgl_tinyfd_arm64.so "$STUB_SRC"
           cp /tmp/liblwjgl_tinyfd_arm64.so android/app/src/main/assets/natives/liblwjgl_tinyfd.so
           # x86_64 stub (best effort; other LWJGL natives are arm64-only)
-          "$TOOLCHAIN/x86_64-linux-android26-clang" -shared -o /tmp/liblwjgl_tinyfd_x86.so "$STUB_SRC" 2>/dev/null || true
+          "$TOOLCHAIN/x86_64-linux-android26-clang" -shared -fPIC -o /tmp/liblwjgl_tinyfd_x86.so "$STUB_SRC" 2>/dev/null || true
           ls android/app/src/main/assets/natives
 
       - name: Gradle

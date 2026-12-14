@@ -561,6 +561,16 @@ class MainActivity : Activity() {
             if (Assets.hasBundledNatives(this)) {
                 Assets.install(this, "natives", File(filesDir, "natives"))
             }
+            // Java 25's JRE needs libc++_shared.so; keep an existing runtime
+            // working after an APK upgrade even if it was installed earlier.
+            runCatching {
+                val cppSrc = File(applicationInfo.nativeLibraryDir, "libc++_shared.so")
+                val cppDst = File(filesDir, "jre/lib/libc++_shared.so")
+                if (cppSrc.isFile && !cppDst.isFile) {
+                    cppDst.parentFile?.mkdirs()
+                    cppSrc.copyTo(cppDst, overwrite = true)
+                }
+            }
             val started = Native.nativeStartGame(config, jreHome)
             if (!started) {
                 ui.post {

@@ -19,8 +19,18 @@ object Assets {
 
     /** Copies `assets/<assetDir>` into `target` when the target is empty. */
     fun install(context: Context, assetDir: String, target: File, force: Boolean = false) {
-        if (target.isDirectory && !force && target.list()?.isNotEmpty() == true) {
+        val bundled = context.assets.list(assetDir) ?: emptyArray()
+        // An upgraded APK may leave an older copy of the folder in place. If a
+        // bundled file is missing from that copy (for example the tinyfd stub
+        // added in a later build), refresh the whole folder instead of keeping
+        // the stale contents.
+        val stale = !force && target.isDirectory && target.list()?.isNotEmpty() == true &&
+            bundled.any { !File(target, it).exists() }
+        if (target.isDirectory && !force && !stale && target.list()?.isNotEmpty() == true) {
             return
+        }
+        if (stale) {
+            target.deleteRecursively()
         }
         target.mkdirs()
         copyTree(context, assetDir, target)

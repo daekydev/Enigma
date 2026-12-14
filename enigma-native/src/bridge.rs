@@ -427,41 +427,70 @@ fn run_game(
     let _ = std::fs::create_dir_all(&natives_dir);
     let vk_dst = natives_dir.join("libvulkan.so.1");
     if !vk_dst.exists() {
-        // Try common Android system/vendor locations, then any file named
-        // libvulkan*.so we can find in those directories.
-        let mut candidates: Vec<String> = vec![
-            "/system/lib64/libvulkan.so".into(),
-            "/system/lib64/libvulkan.so.1".into(),
-            "/system/lib/libvulkan.so".into(),
-            "/system/lib/libvulkan.so.1".into(),
-            "/vendor/lib64/libvulkan.so".into(),
-            "/vendor/lib64/libvulkan.so.1".into(),
-            "/vendor/lib/libvulkan.so".into(),
-            "/vendor/lib/libvulkan.so.1".into(),
+        // Collect every plausible copy of the Android Vulkan loader we can find.
+        // Android usually ships it as /system/lib64/libvulkan.so (and sometimes
+        // as libvulkan.so.1), so search those names directly and also walk the
+        // common system/vendor/apex trees in case the file lives one level
+        // deeper.
+        let mut candidates: Vec<PathBuf> = vec![
+            PathBuf::from("/system/lib64/libvulkan.so"),
+            PathBuf::from("/system/lib64/libvulkan.so.1"),
+            PathBuf::from("/system/lib/libvulkan.so"),
+            PathBuf::from("/system/lib/libvulkan.so.1"),
+            PathBuf::from("/vendor/lib64/libvulkan.so"),
+            PathBuf::from("/vendor/lib64/libvulkan.so.1"),
+            PathBuf::from("/vendor/lib/libvulkan.so"),
+            PathBuf::from("/vendor/lib/libvulkan.so.1"),
         ];
-        for dir in ["/system/lib64", "/system/lib", "/vendor/lib64", "/vendor/lib", "/odm/lib64", "/odm/lib", "/product/lib64", "/product/lib"] {
+        fn walk(dir: &str, depth: usize, out: &mut Vec<PathBuf>) {
+            if depth == 0 {
+                return;
+            }
             if let Ok(entries) = std::fs::read_dir(dir) {
                 for entry in entries.flatten() {
+                    let path = entry.path();
                     let name = entry.file_name().to_string_lossy().to_string();
-                    if name.starts_with("libvulkan") && name.ends_with(".so") {
-                        candidates.push(entry.path().display().to_string());
+                    if path.is_file() && name.starts_with("libvulkan") {
+                        out.push(path.clone());
+                    }
+                    if path.is_dir() {
+                        walk(&path.display().to_string(), depth - 1, out);
                     }
                 }
             }
         }
+        for root in ["/system", "/vendor", "/odm", "/product", "/apex"] {
+            walk(root, 3, &mut candidates);
+        }
+        // Copy first; if copying fails (for example because the source cannot be
+        // read), fall back to a symlink so the loader can still resolve it.
+        let mut copied = false;
         for src in &candidates {
-            let src = std::path::Path::new(src);
             if src.is_file() {
                 if std::fs::copy(src, &vk_dst).is_ok() {
+                    copied = true;
                     break;
                 }
             }
         }
+        if !copied {
+            for src in &candidates {
+                if src.is_file() {
+                    if std::os::unix::fs::symlink(src, &vk_dst).is_ok() {
+                        copied = true;
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = copied;
     }
     // Also provide the unversioned name some code paths look for.
     let vk_dst2 = natives_dir.join("libvulkan.so");
     if !vk_dst2.exists() && vk_dst.exists() {
-        let _ = std::fs::copy(&vk_dst, &vk_dst2);
+        if std::fs::copy(&vk_dst, &vk_dst2).is_err() {
+            let _ = std::os::unix::fs::symlink(&vk_dst, &vk_dst2);
+        }
     }
     let account = enigma_core::auth::Account::offline(&config.username);
     let gl_lib = match config.renderer.as_str() {
