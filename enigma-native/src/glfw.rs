@@ -16,6 +16,39 @@ use std::time::Instant;
 /// Render scale in f32 bits. 0 means 1.0 (full resolution).
 static RENDER_SCALE: AtomicU32 = AtomicU32::new(0);
 
+/// Frame limit for the pacer. 0 means "no pacing, let the game decide".
+static TARGET_FPS: AtomicU32 = AtomicU32::new(0);
+static LAST_SWAP: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Sets the frame limit. The pacer sleeps the rest of a frame, so frames
+/// arrive at an even rate instead of in bursts. This keeps the frame time
+/// steady and the phone cool, which matters more than a high peak rate.
+pub fn set_target_fps(fps: u32) {
+    TARGET_FPS.store(fps.min(240), Ordering::Relaxed);
+    if let Ok(mut last) = LAST_SWAP.lock() {
+        *last = None;
+    }
+}
+
+fn pace_frame() {
+    let fps = TARGET_FPS.load(Ordering::Relaxed);
+    if fps < 20 {
+        return;
+    }
+    let budget = std::time::Duration::from_secs_f64(1.0 / fps as f64);
+    let Ok(mut last) = LAST_SWAP.lock() else {
+        return;
+    };
+    let now = Instant::now();
+    if let Some(previous) = *last {
+        let elapsed = now.duration_since(previous);
+        if elapsed < budget {
+            std::thread::sleep(budget - elapsed);
+        }
+    }
+    *last = Some(Instant::now());
+}
+
 /// Sets the fraction of the surface that the game renders into. The GPU
 /// stretches the result, so a low scale raises the frame rate.
 pub fn set_render_scale(scale: f32) {
@@ -1180,6 +1213,7 @@ pub unsafe extern "C" fn glfwSwapBuffers(window: *mut GLFWwindow) {
     overlay::draw(w, h);
     let _ = window;
     egl::swap_buffers();
+    pace_frame();
 }
 
 #[no_mangle]

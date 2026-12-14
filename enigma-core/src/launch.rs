@@ -190,17 +190,35 @@ pub fn build(input: BuildInput<'_>) -> Result<LaunchPlan> {
 
     // Enigma runtime switches. These replace the desktop LWJGL natives.
     let jre = input.jre_home.display().to_string();
+    let heap = input.config.ram_mb.clamp(256, 8192);
+    // The G1 region size must fit the heap: a phone with 1 GB of heap gets a
+    // quarter of the regions it needs with 16 MB regions, and pays for it
+    // with longer collections and visible frame drops.
+    let region = if heap <= 1024 {
+        4
+    } else if heap <= 2560 {
+        8
+    } else {
+        16
+    };
     jvm_args.extend([
-        format!("-Xmx{}M", input.config.ram_mb),
-        format!("-Xms{}M", (input.config.ram_mb / 2).max(256)),
+        format!("-Xmx{heap}M"),
+        format!("-Xms{}M", (heap * 2 / 3).max(256)),
         "-XX:+UseG1GC".into(),
         "-XX:+ParallelRefProcEnabled".into(),
-        "-XX:MaxGCPauseMillis=50".into(),
+        // Short pauses beat throughput on a phone: a 50 ms pause is a dropped
+        // frame, a 40 ms target keeps the frame budget.
+        "-XX:MaxGCPauseMillis=40".into(),
         "-XX:+UnlockExperimentalVMOptions".into(),
-        "-XX:G1NewSizePercent=20".into(),
-        "-XX:G1MaxNewSizePercent=40".into(),
-        "-XX:G1HeapRegionSize=8M".into(),
-        "-XX:G1ReservePercent=20".into(),
+        "-XX:G1NewSizePercent=30".into(),
+        "-XX:G1MaxNewSizePercent=50".into(),
+        format!("-XX:G1HeapRegionSize={region}M"),
+        "-XX:G1ReservePercent=15".into(),
+        "-XX:G1MixedGCCountTarget=4".into(),
+        "-XX:G1HeapWastePercent=5".into(),
+        "-XX:InitiatingHeapOccupancyPercent=25".into(),
+        // No hsperfdata files: less I/O on the first frames after launch.
+        "-XX:-UsePerfData".into(),
         format!("-Djava.home={jre}"),
         "-Djava.awt.headless=false".into(),
         "-Duser.language=en".into(),
@@ -218,11 +236,21 @@ pub fn build(input: BuildInput<'_>) -> Result<LaunchPlan> {
         jvm_args.extend([
             "-XX:+UseCompressedOops".to_string(),
             "-XX:+DisableExplicitGC".to_string(),
-            "-XX:G1HeapWastePercent=5".to_string(),
             "-XX:MaxTenuringThreshold=1".to_string(),
             "-XX:+PerfDisableSharedMem".to_string(),
+            // Heap objects of modded packs repeat the same strings; sharing
+            // them saves a few hundred MB on low-memory phones.
+            "-XX:+UseStringDeduplication".to_string(),
             "-Dfml.ignoreInvalidMinecraftCertificates=true".to_string(),
             "-Dfml.ignorePatchDiscrepancies=true".to_string(),
+        ]);
+    }
+    if heap <= 1024 {
+        // Very small phones: a smaller young generation keeps the pause short
+        // and stops the JVM from touching memory the system needs for the GPU.
+        jvm_args.extend([
+            "-XX:SurvivorRatio=6".to_string(),
+            "-Xss512k".to_string(),
         ]);
     }
     if input.config.debug {

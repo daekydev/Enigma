@@ -7,12 +7,13 @@ use crate::{app, init_logging, set_app, set_running, set_status, status, AppStat
 use enigma_core::config::GameConfig;
 use enigma_core::download::{HttpClient, Progress};
 use enigma_core::files::GameDirs;
+use enigma_core::manifest::VersionDetails;
 use enigma_core::meta::{Installer, Loader};
-use jni::objects::{JClass, JObject, JString, JIntArray, JFloatArray};
+use jni::objects::{JFloatArray, JIntArray, JClass, JObject, JString};
 use jni::sys::{jboolean, jint, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::ffi::{c_void, CStr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 // ------------------------------------------------------------- raw helpers
 
@@ -251,14 +252,79 @@ pub extern "system" fn Java_dev_enigma_launcher_Native_nativeStartGame(
     JNI_TRUE
 }
 
-fn run_game(config_text: &str, files: &PathBuf, natives: &PathBuf, jre: &PathBuf) -> Result<(), String> {
-    let config: GameConfig = serde_json::from_str(config_text)
-        .map_err(|e| format!("ayar dosyasi okunamadi: {e}"))?;
+/// Downloads the version, the loader and every file the game needs, without
+/// starting the game. The launcher calls this from its download button, so the
+/// player can let the files arrive in the background.
+#[no_mangle]
+pub extern "system" fn Java_dev_enigma_launcher_Native_nativeInstallGame(
+    env: JNIEnv,
+    _class: JClass,
+    config_json: JString,
+) -> jboolean {
+    init_logging();
+    let Some(state) = app() else {
+        set_status("Uygulama başlatılmadı", 0.0);
+        return JNI_FALSE;
+    };
+    let config_text = unsafe { read_string(&env, &config_json) }.unwrap_or_default();
+    if status().lock().unwrap().running {
+        set_status("Zaten bir işlem sürüyor", 0.0);
+        return JNI_FALSE;
+    }
+    set_running(true);
+    let files = state.files_dir.clone();
+    let natives = files.join("natives");
+
+    std::thread::Builder::new()
+        .name("enigma-install".into())
+        .stack_size(4 * 1024 * 1024)
+        .spawn(move || {
+            let result = install_game(&config_text, &files, &natives);
+            match result {
+                Ok(()) => set_status("Sürüm indirildi", 1.0),
+                Err(e) => {
+                    log::error!("install failed: {e}");
+                    set_status(format!("Hata: {e}"), 0.0);
+                }
+            }
+            set_running(false);
+        })
+        .ok();
+    JNI_TRUE
+}
+
+// --------------------------------------------------------------- pipeline
+
+/// Everything a launch needs once the files are on disk.
+struct Prepared {
+    details: VersionDetails,
+    dirs: GameDirs,
+    natives: PathBuf,
+    jre_home: Option<PathBuf>,
+}
+
+fn install_game(
+    config_text: &str,
+    files: &Path,
+    natives: &Path,
+) -> Result<(), String> {
+    let config: GameConfig =
+        serde_json::from_str(config_text).map_err(|e| format!("ayar dosyasi okunamadi: {e}"))?;
     set_status("Hazırlanıyor", 0.02);
+    prepare(&config, files, natives, None).map(|_| ())
+}
+
+fn prepare(
+    config: &GameConfig,
+    files: &Path,
+    natives: &Path,
+    jre: Option<&Path>,
+) -> Result<Prepared, String> {
     let dirs = GameDirs::new(config.game_dir.clone());
     dirs.create().map_err(|e| e.to_string())?;
-    crate::glfw::set_render_scale(config.render_scale);
-    match enigma_core::options::apply(&config.game_dir, &config) {
+    glfw::set_render_scale(config.render_scale);
+    glfw::set_target_fps(config.max_fps);
+    match enigma_core::options::apply(&config.game_dir, config) {
         Ok(keys) if !keys.is_empty() => log::info!("forced options: {}", keys.join(", ")),
         Ok(_) => {}
         Err(e) => log::warn!("options.txt yazilamadi: {e}"),
@@ -266,14 +332,12 @@ fn run_game(config_text: &str, files: &PathBuf, natives: &PathBuf, jre: &PathBuf
     std::fs::create_dir_all(natives).map_err(|e| e.to_string())?;
     jvm::redirect_stdout(&dirs.logs().join("latest.log"));
 
-    let jre_home = if jvm::locate_jre(jre).is_some() {
-        jre.clone()
-    } else {
-        jvm::locate_jre(files)
-            .ok_or_else(|| {
-                "Java çalışma zamanı bulunamadı. Launcher'da 'Java indir' ile bir sürüm kur."
-                    .to_string()
-            })?
+    let jre_home = match jre {
+        Some(directory) => match jvm::locate_jre(directory) {
+            Some(found) => Some(found),
+            None => jvm::locate_jre(files),
+        },
+        None => None,
     };
 
     let http = HttpClient::new();
@@ -295,9 +359,14 @@ fn run_game(config_text: &str, files: &PathBuf, natives: &PathBuf, jre: &PathBuf
     } else {
         set_status("Mod yükleyici kuruluyor", 0.05);
         installer
-            .write_loader_profile(&config.version, loader, &|p: &Progress| {
-                set_status(format!("Mod yükleyici: {}", p.current), 0.08);
-            })
+            .write_loader_profile(
+                &config.version,
+                loader,
+                config.loader_version.as_deref(),
+                &|p: &Progress| {
+                    set_status(format!("Mod yükleyici: {}", p.current), 0.08);
+                },
+            )
             .map_err(|e| e.to_string())?
     };
 
@@ -310,12 +379,31 @@ fn run_game(config_text: &str, files: &PathBuf, natives: &PathBuf, jre: &PathBuf
             } else {
                 0.0
             };
-            set_status(
-                format!("Indiriliyor: {}", p.current),
-                0.1 + ratio * 0.8,
-            );
+            set_status(format!("İndiriliyor: {}", p.current), 0.1 + ratio * 0.8);
         })
         .map_err(|e| e.to_string())?;
+
+    Ok(Prepared {
+        details,
+        dirs,
+        natives: natives.to_path_buf(),
+        jre_home,
+    })
+}
+
+fn run_game(
+    config_text: &str,
+    files: &PathBuf,
+    natives: &PathBuf,
+    jre: &PathBuf,
+) -> Result<(), String> {
+    let config: GameConfig =
+        serde_json::from_str(config_text).map_err(|e| format!("ayar dosyasi okunamadi: {e}"))?;
+    set_status("Hazırlanıyor", 0.02);
+    let prepared = prepare(&config, files, natives, Some(jre))?;
+    let jre_home = prepared.jre_home.ok_or_else(|| {
+        "Java çalışma zamanı bulunamadı. Launcher'da 'Java indir' ile bir sürüm kur.".to_string()
+    })?;
 
     set_status("Oyun başlatılıyor", 0.95);
     let account = enigma_core::auth::Account::offline(&config.username);
@@ -324,14 +412,14 @@ fn run_game(config_text: &str, files: &PathBuf, natives: &PathBuf, jre: &PathBuf
         _ => "libenigma.so",
     };
     let plan = enigma_core::launch::build(enigma_core::launch::BuildInput {
-        version: &details,
-        dirs: &dirs,
+        version: &prepared.details,
+        dirs: &prepared.dirs,
         config: &config,
         username: &config.username,
         uuid: &account.uuid,
         access_token: &account.access_token,
         jre_home: &jre_home,
-        natives_dir: natives,
+        natives_dir: &prepared.natives,
         shim_lib_name: "libenigma.so",
         gl_lib_name: gl_lib,
     })

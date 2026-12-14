@@ -1,10 +1,14 @@
 package dev.enigma.launcher
 
+import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -14,6 +18,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
@@ -26,6 +31,7 @@ import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -42,6 +48,8 @@ class MainActivity : Activity() {
     private companion object {
         const val REQ_MOD = 1001
         const val REQ_JRE = 1002
+        const val REQ_NOTIFY = 1003
+        val LOADERS = listOf("vanilla", "fabric", "quilt")
         val RESOLUTIONS = listOf("854x480", "1280x720", "1600x900", "1920x1080", "2400x1080")
         val GRAPHICS = listOf("Değiştirme", "Hızlı (fast)", "Güzel (fancy)", "Fantezi (fabulous)")
         val SCALES = listOf(40, 50, 60, 70, 80, 90, 100)
@@ -56,6 +64,9 @@ class MainActivity : Activity() {
     private lateinit var usernameField: EditText
     private lateinit var versionSpinner: Spinner
     private lateinit var loaderSpinner: Spinner
+    private lateinit var loaderVersionSpinner: Spinner
+    private lateinit var loaderNote: TextView
+    private lateinit var downloadButton: Button
     private lateinit var rendererSpinner: Spinner
     private lateinit var graphicsSpinner: Spinner
     private lateinit var resolutionSpinner: Spinner
@@ -83,6 +94,10 @@ class MainActivity : Activity() {
     private var running = false
     private var pendingStart = false
     private var poll: Runnable? = null
+    private var deviceRamMb = 0
+    private var loadersFetching = false
+    private var savedLoaderVersion: String? = null
+    private val loaderVersions = mutableListOf("en son (otomatik)")
     private val versions = mutableListOf("1.21.4", "1.20.6", "1.20.1", "1.19.4", "1.18.2", "1.16.5", "1.12.2")
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -112,6 +127,7 @@ class MainActivity : Activity() {
         setContentView(root)
         loadSettings()
         fetchVersions()
+        askNotificationPermission()
         reportLastCrash()
     }
 
@@ -199,11 +215,35 @@ class MainActivity : Activity() {
 
         column.addView(text("Sürüm"))
         versionSpinner = spinner(versions)
+        versionSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                fetchLoaderVersions()
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
         column.addView(versionSpinner)
 
         column.addView(text("Mod yükleyici"))
-        loaderSpinner = spinner(listOf("vanilla", "fabric", "quilt"))
+        loaderSpinner = spinner(LOADERS)
+        loaderSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                fetchLoaderVersions()
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
         column.addView(loaderSpinner)
+
+        column.addView(text("Yükleyici sürümü"))
+        loaderVersionSpinner = spinner(loaderVersions)
+        column.addView(loaderVersionSpinner)
+        loaderNote = text("", 11f, Color.parseColor("#5F6F64"))
+        column.addView(loaderNote)
+
+        downloadButton = Button(this).apply {
+            text = "Sürümü indir (arka planda)"
+            setOnClickListener { downloadVersion() }
+        }
+        column.addView(downloadButton)
 
         column.addView(text("Görüntüleyici (renderer)"))
         rendererSpinner = spinner(listOf("gles", "gl4es"))
@@ -211,7 +251,7 @@ class MainActivity : Activity() {
 
         ramLabel = text("RAM: 2048 MB")
         column.addView(ramLabel)
-        ramSeek = slider(70, 15) { value -> ramLabel.text = "RAM: ${(value + 5) * 128} MB" }
+        ramSeek = slider(70, 15) { value -> ramLabel.text = ramText(value) }
         column.addView(ramSeek)
 
         // ------------------------------------------------ game settings
@@ -261,8 +301,11 @@ class MainActivity : Activity() {
         column.addView(resolutionSpinner)
 
         optimizeBox = CheckBox(this).apply {
-            text = "Optimize et (AO, bulut, gölge kapalı, GC ayarı)"
+            text = "Performans modu (düşük RAM, sabit 60 FPS)"
             setTextColor(Color.parseColor("#E8F5EC"))
+            setOnCheckedChangeListener { _, checked ->
+                if (checked) applyPerformancePreset()
+            }
         }
         column.addView(optimizeBox)
 
@@ -326,10 +369,20 @@ class MainActivity : Activity() {
         return if (fps >= 260) "sınırsız" else "$fps FPS"
     }
 
+    private fun ramText(value: Int): String {
+        val mb = (value + 5) * 128
+        return if (deviceRamMb > 0) "RAM: $mb MB (cihazda $deviceRamMb MB)" else "RAM: $mb MB"
+    }
+
     private fun loadSettings() {
         val prefs = getSharedPreferences("enigma", MODE_PRIVATE)
         usernameField.setText(prefs.getString("username", "Player"))
-        ramSeek.progress = prefs.getInt("ram", 15)
+        // Never hand the game more memory than the phone can spare.
+        val info = ActivityManager.MemoryInfo()
+        (getSystemService(ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(info)
+        deviceRamMb = (info.totalMem / (1024 * 1024)).toInt()
+        ramSeek.max = (((deviceRamMb / 4) / 128) - 5).coerceIn(3, 70)
+        ramSeek.progress = prefs.getInt("ram", 15).coerceAtMost(ramSeek.max)
         scaleSeek.progress = prefs.getInt("scale", 4)
         chunkSeek.progress = prefs.getInt("chunks", 12)
         simSeek.progress = prefs.getInt("sim", 8)
@@ -339,7 +392,9 @@ class MainActivity : Activity() {
         resolutionSpinner.setSelection(prefs.getInt("resolution", 1))
         optimizeBox.isChecked = prefs.getBoolean("optimize", false)
         forceOptionsBox.isChecked = prefs.getBoolean("force_options", true)
-        ramLabel.text = "RAM: ${(ramSeek.progress + 5) * 128} MB"
+        loaderSpinner.setSelection(prefs.getInt("loader", 0).coerceIn(0, LOADERS.size - 1))
+        savedLoaderVersion = prefs.getString("loader_version", null)
+        ramLabel.text = ramText(ramSeek.progress)
         scaleLabel.text = "Kontrol boyutu: ${"%.2f".format(0.6f + scaleSeek.progress * 0.1f)}x"
         chunkLabel.text = "Görüş mesafesi: ${chunkSeek.progress} chunk"
         simLabel.text = "Simülasyon mesafesi: ${simSeek.progress} chunk"
@@ -362,6 +417,8 @@ class MainActivity : Activity() {
             .putInt("resolution", resolutionSpinner.selectedItemPosition)
             .putBoolean("optimize", optimizeBox.isChecked)
             .putBoolean("force_options", forceOptionsBox.isChecked)
+            .putInt("loader", loaderSpinner.selectedItemPosition)
+            .putString("loader_version", selectedLoaderVersion())
             .apply()
     }
 
@@ -378,6 +435,7 @@ class MainActivity : Activity() {
         config.put("username", usernameField.text.toString().ifBlank { "Player" })
         config.put("version", versionSpinner.selectedItem?.toString() ?: "1.21.4")
         config.put("loader", loaderSpinner.selectedItem?.toString() ?: "vanilla")
+        config.put("loader_version", selectedLoaderVersion() ?: JSONObject.NULL)
         config.put("ram_mb", (ramSeek.progress + 5) * 128)
         config.put("width", width)
         config.put("height", height)
@@ -410,6 +468,7 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Önce Java çalışma zamanı gerekli", Toast.LENGTH_LONG).show()
             return
         }
+        beginWork("Oyun hazırlanıyor")
         Native.nativeSetControls(0.6f + scaleSeek.progress * 0.1f, 0.55f)
         showGame()
         val config = configJson()
@@ -425,6 +484,7 @@ class MainActivity : Activity() {
             val started = Native.nativeStartGame(config, jreHome)
             if (!started) {
                 ui.post {
+                    Work.finish("Oyun başlatılamadı")
                     showPanel()
                     Toast.makeText(this, "Oyun başlatılamadı, günlüğe bak", Toast.LENGTH_LONG).show()
                 }
@@ -471,7 +531,10 @@ class MainActivity : Activity() {
                         statusBar.visibility = View.GONE
                         progressBar.visibility = View.GONE
                     }
+                    if (Work.active) Work.update(message, (progress * 100).toInt())
+                    if (progress >= 0.98) Work.finish("Oyun açıldı")
                     if (!active && message.startsWith("Hata")) {
+                        Work.finish(message)
                         showPanel()
                         Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
                         return
@@ -505,6 +568,154 @@ class MainActivity : Activity() {
                     versions.addAll(list)
                     (versionSpinner.adapter as ArrayAdapter<*>).notifyDataSetChanged()
                     versionSpinner.setSelection(0)
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------- loader versions
+
+    private fun selectedLoaderVersion(): String? {
+        val position = loaderVersionSpinner.selectedItemPosition
+        return if (position <= 0) null else loaderVersions.getOrNull(position)
+    }
+
+    private fun setLoaderVersions(found: List<String>, note: String? = null) {
+        loaderVersions.clear()
+        loaderVersions.add("en son (otomatik)")
+        loaderVersions.addAll(found)
+        loaderVersionSpinner.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_item,
+            loaderVersions
+        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        val saved = savedLoaderVersion
+        if (saved != null && loaderVersions.contains(saved)) {
+            loaderVersionSpinner.setSelection(loaderVersions.indexOf(saved))
+        }
+        loaderNote.text = note ?: when {
+            found.isNotEmpty() -> "${found.size} sürüm bulundu"
+            loaderSpinner.selectedItemPosition > 0 -> "Sürüm listesi alınamadı, en son sürüm kullanılır."
+            else -> ""
+        }
+    }
+
+    /** Asks the loader's own meta server which builds exist for this game version. */
+    private fun fetchLoaderVersions() {
+        if (!::loaderVersionSpinner.isInitialized) return
+        val loader = loaderSpinner.selectedItem?.toString() ?: "vanilla"
+        val version = versionSpinner.selectedItem?.toString() ?: return
+        if (loader == "vanilla") {
+            setLoaderVersions(emptyList())
+            return
+        }
+        if (loadersFetching) return
+        loadersFetching = true
+        setLoaderVersions(emptyList(), "Yükleyici sürümleri alınıyor...")
+        thread(name = "enigma-loaders") {
+            val list = runCatching { fetchLoaderBuilds(loader, version) }.getOrDefault(emptyList())
+            ui.post {
+                loadersFetching = false
+                setLoaderVersions(list)
+            }
+        }
+    }
+
+    private fun fetchLoaderBuilds(loader: String, version: String): List<String> {
+        val body = when (loader) {
+            "fabric" -> httpText("https://meta.fabricmc.net/v2/versions/loader/$version")
+            "quilt" -> httpText("https://meta.quiltmc.org/v3/versions/loader/$version")
+            else -> return emptyList()
+        }
+        val array = JSONArray(body)
+        val out = mutableListOf<String>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val build = item.optJSONObject("loader")?.optString("version").orEmpty()
+            if (build.isNotEmpty()) out.add(build)
+        }
+        return out
+    }
+
+    private fun httpText(url: String): String {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        connection.connectTimeout = 15000
+        connection.readTimeout = 15000
+        connection.setRequestProperty("User-Agent", "Enigma-Launcher")
+        return connection.inputStream.bufferedReader().use { it.readText() }
+    }
+
+    // --------------------------------------------------------- background work
+
+    /** Starts the foreground service so downloads survive a backgrounded app. */
+    private fun beginWork(title: String) {
+        Work.start(title)
+        runCatching { startForegroundService(Intent(this, WorkService::class.java)) }
+    }
+
+    private fun percentOf(message: String): Int =
+        Regex("%(\\d+)").find(message)?.groupValues?.get(1)?.toIntOrNull() ?: -1
+
+    private fun applyPerformancePreset() {
+        chunkSeek.progress = 8
+        simSeek.progress = 5
+        fpsSeek.progress = FPS.indexOf(60).coerceAtLeast(0)
+        renderSeek.progress = SCALES.indexOf(70).coerceAtLeast(0)
+        graphicsSpinner.setSelection(1)
+        Toast.makeText(this, "Performans ayarları uygulandı", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun askNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        runCatching { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY) }
+    }
+
+    // ------------------------------------------------------------ version files
+
+    /** Downloads the selected version, loader and all files, with no game start. */
+    private fun downloadVersion() {
+        saveSettings()
+        val dialog = progressDialog("Sürüm indiriliyor")
+        beginWork("Sürüm indiriliyor")
+        val config = configJson()
+        thread(name = "enigma-download") {
+            val started = runCatching { Native.nativeInstallGame(config) }.getOrDefault(false)
+            if (!started) {
+                ui.post {
+                    finishProgress(dialog)
+                    Work.finish("İndirme başlatılamadı")
+                    Toast.makeText(this, "İndirme başlatılamadı", Toast.LENGTH_LONG).show()
+                }
+                return@thread
+            }
+            while (true) {
+                val json = runCatching { JSONObject(Native.nativeStatus()) }.getOrNull()
+                val message = json?.optString("message").orEmpty()
+                val progress = json?.optDouble("progress", 0.0) ?: 0.0
+                val active = json?.optBoolean("running") ?: false
+                val percent = (progress * 100).toInt()
+                ui.post {
+                    showProgress(dialog, message, percent)
+                    Work.update(message, percent)
+                }
+                if (!active) {
+                    ui.post {
+                        finishProgress(dialog)
+                        val failed = message.startsWith("Hata")
+                        Work.finish(message)
+                        Toast.makeText(
+                            this,
+                            if (failed) message else "Sürüm indirildi",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    break
+                }
+                try {
+                    Thread.sleep(500)
+                } catch (interrupted: InterruptedException) {
+                    break
                 }
             }
         }
@@ -737,10 +948,13 @@ class MainActivity : Activity() {
     private val progressViews = mutableMapOf<AlertDialog, Pair<TextView, ProgressBar>>()
 
     private fun showProgress(dialog: AlertDialog, message: String) {
+        showProgress(dialog, message, percentOf(message))
+    }
+
+    private fun showProgress(dialog: AlertDialog, message: String, percent: Int) {
         val views = progressViews[dialog] ?: return
         views.first.text = message
-        val percent = Regex("%(\\d+)").find(message)?.groupValues?.get(1)?.toIntOrNull()
-        if (percent != null) views.second.progress = percent
+        if (percent >= 0) views.second.progress = percent.coerceAtMost(100)
     }
 
     private fun finishProgress(dialog: AlertDialog) {
@@ -750,10 +964,14 @@ class MainActivity : Activity() {
 
     private fun installJre(version: JavaRuntime.Version) {
         val dialog = progressDialog("${version.label} kuruluyor")
+        beginWork("${version.label} indiriliyor")
         thread(name = "enigma-jre") {
             val result = runCatching {
                 JavaRuntime.download(this, version) { message ->
-                    ui.post { showProgress(dialog, message) }
+                    ui.post {
+                        showProgress(dialog, message)
+                        Work.update(message, percentOf(message))
+                    }
                 }
             }
             ui.post {
@@ -765,6 +983,7 @@ class MainActivity : Activity() {
                     },
                     onFailure = { "Java kurulamadı: ${it.message}" }
                 )
+                Work.finish(message)
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                 continuePendingStart(result.getOrNull() != null)
             }
@@ -773,10 +992,14 @@ class MainActivity : Activity() {
 
     private fun installJreFromUrl(url: String) {
         val dialog = progressDialog("Java kuruluyor")
+        beginWork("Java indiriliyor")
         thread(name = "enigma-jre") {
             val result = runCatching {
                 JavaRuntime.installFromUrl(this, url) { message ->
-                    ui.post { showProgress(dialog, message) }
+                    ui.post {
+                        showProgress(dialog, message)
+                        Work.update(message, percentOf(message))
+                    }
                 }
             }
             ui.post {
@@ -788,6 +1011,7 @@ class MainActivity : Activity() {
                     },
                     onFailure = { "Java kurulamadı: ${it.message}" }
                 )
+                Work.finish(message)
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                 continuePendingStart(result.getOrNull() != null)
             }
@@ -796,6 +1020,7 @@ class MainActivity : Activity() {
 
     private fun importJre(uri: Uri) {
         val dialog = progressDialog("Java kuruluyor")
+        beginWork("Java arşivi kuruluyor")
         thread(name = "enigma-jre") {
             val result = runCatching {
                 val stream = contentResolver.openInputStream(uri)
@@ -804,7 +1029,10 @@ class MainActivity : Activity() {
                 val file = File(cacheDir, name.ifBlank { "jre.zip" })
                 file.outputStream().use { out -> stream.use { it.copyTo(out, 64 * 1024) } }
                 JavaRuntime.installFile(this, file) { message ->
-                    ui.post { showProgress(dialog, message) }
+                    ui.post {
+                        showProgress(dialog, message)
+                        Work.update(message, percentOf(message))
+                    }
                 }.also { file.delete() }
             }
             ui.post {
@@ -816,6 +1044,7 @@ class MainActivity : Activity() {
                     },
                     onFailure = { "Java kurulamadı: ${it.message}" }
                 )
+                Work.finish(message)
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                 continuePendingStart(result.getOrNull() != null)
             }

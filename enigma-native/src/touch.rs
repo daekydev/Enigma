@@ -124,6 +124,11 @@ pub fn set_enabled(enabled: bool) {
     state().lock().unwrap().enabled = enabled;
 }
 
+/// False when the player hid the controls; the overlay then draws nothing.
+pub fn enabled() -> bool {
+    state().lock().unwrap().enabled
+}
+
 pub fn stick_offset() -> (f32, f32) {
     state().lock().unwrap().stick
 }

@@ -10,6 +10,9 @@ pub struct GameConfig {
     pub username: String,
     pub version: String,
     pub loader: String,
+    /// Loader build the player picked, e.g. Fabric loader `0.16.9` or Quilt
+    /// `0.27.0`. None means "the newest one the meta server offers".
+    pub loader_version: Option<String>,
     pub ram_mb: u32,
     pub width: u32,
     pub height: u32,
@@ -44,6 +47,7 @@ impl Default for GameConfig {
             username: "Player".to_string(),
             version: "1.21.4".to_string(),
             loader: "vanilla".to_string(),
+            loader_version: None,
             ram_mb: 2048,
             width: 1280,
             height: 720,

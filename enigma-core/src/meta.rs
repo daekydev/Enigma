@@ -87,10 +87,12 @@ impl<'a> Installer<'a> {
     }
 
     /// Installs a Fabric or Quilt loader profile and returns its version id.
+    /// `wanted` picks a loader build; None takes the newest one.
     pub fn write_loader_profile(
         &self,
         mc_version: &str,
         loader: Loader,
+        wanted: Option<&str>,
         progress: ProgressFn,
     ) -> Result<String> {
         let base = match loader {
@@ -100,15 +102,27 @@ impl<'a> Installer<'a> {
         };
         let list: Vec<serde_json::Value> =
             self.http.get_json(&format!("{base}/versions/loader/{mc_version}"))?;
-        let chosen = list
-            .first()
-            .ok_or_else(|| Error::Other(format!("{mc_version} icin loader yok")))?;
-        let loader_version = chosen
-            .get("loader")
-            .and_then(|l| l.get("version"))
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
+        let available: Vec<String> = list
+            .iter()
+            .filter_map(|item| {
+                item.get("loader")
+                    .and_then(|l| l.get("version"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            })
+            .collect();
+        let loader_version = match wanted {
+            Some(version) if available.iter().any(|v| v == version) => version.to_string(),
+            Some(version) => {
+                return Err(Error::Other(format!(
+                    "{version} yukleyicisi {mc_version} icin yok"
+                )))
+            }
+            None => available
+                .first()
+                .cloned()
+                .ok_or_else(|| Error::Other(format!("{mc_version} icin loader yok")))?,
+        };
         let profile_id = format!("{mc_version}-{}", loader.as_str());
         let profile_url = format!(
             "{base}/versions/loader/{mc_version}/{loader_version}/profile/json"

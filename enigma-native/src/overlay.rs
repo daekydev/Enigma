@@ -2,6 +2,7 @@
 
 use crate::gl::*;
 use crate::touch::{self, Rect};
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::OnceLock;
 
@@ -188,9 +189,15 @@ impl Mesh {
     }
 }
 
+thread_local! {
+    // One buffer per thread: the overlay redraws every frame, so allocating a
+    // fresh mesh each time would hand the phone's allocator a lot of garbage.
+    static MESH: RefCell<Mesh> = RefCell::new(Mesh::new());
+}
+
 /// Draws the overlay. Called from `glfwSwapBuffers` on the game thread.
 pub unsafe fn draw(width: i32, height: i32) {
-    if width <= 0 || height <= 0 {
+    if width <= 0 || height <= 0 || !touch::enabled() {
         return;
     }
     let r = renderer();
@@ -204,7 +211,12 @@ pub unsafe fn draw(width: i32, height: i32) {
     let accent = [0.34, 0.78, 0.55, 0.55 * alpha];
     let slot = [0.05, 0.05, 0.06, 0.30 * alpha];
 
-    let mut mesh = Mesh::new();
+    MESH.with(|cell| {
+        let mut buffer = cell.borrow_mut();
+        buffer.vertices.clear();
+        let mut mesh = Mesh {
+            vertices: std::mem::take(&mut buffer.vertices),
+        };
 
     // Stick.
     let (scx, scy) = layout.stick_base.center();
@@ -258,6 +270,8 @@ pub unsafe fn draw(width: i32, height: i32) {
     );
 
     draw_mesh(r, &mesh, width, height);
+        buffer.vertices = std::mem::take(&mut mesh.vertices);
+    });
 }
 
 unsafe fn draw_mesh(r: &Renderer, mesh: &Mesh, width: i32, height: i32) {

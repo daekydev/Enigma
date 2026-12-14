@@ -53,13 +53,31 @@ pub fn apply(game_dir: &Path, config: &GameConfig) -> Result<Vec<String>> {
     }
     if config.optimize {
         // Cheap wins on mobile GPUs: no ambient occlusion, no clouds, no
-        // entity shadows, few particles, no biome blending, small mipmaps.
+        // entity shadows, few particles, no biome blending, small mipmaps,
+        // no screen wobble and no vertical sync (the frame pacer handles it).
+        if config.graphics.is_none() {
+            set(&mut lines, "graphicsMode", "0".into());
+        }
         set(&mut lines, "ao", "false".into());
+        set(&mut lines, "smoothLighting", "false".into());
         set(&mut lines, "renderClouds", "false".into());
         set(&mut lines, "entityShadows", "false".into());
         set(&mut lines, "particles", "2".into());
         set(&mut lines, "biomeBlendRadius", "0".into());
         set(&mut lines, "mipmapLevels", "0".into());
+        set(&mut lines, "entityDistanceScaling", "0.5".into());
+        set(&mut lines, "screenEffectScale", "0.0".into());
+        set(&mut lines, "fovEffectScale", "0.0".into());
+        set(&mut lines, "enableVsync", "false".into());
+        set(&mut lines, "skipMultiplayerWarning", "true".into());
+        set(&mut lines, "darkMojangStudiosBackground", "true".into());
+        // A capped frame rate is the only way to hold a steady 60 FPS: an
+        // uncapped game spends the GPU time it does not have on tearing and
+        // heat instead of smooth frames.
+        if config.max_fps == 0 {
+            set(&mut lines, "maxFps", "60".into());
+            changed.push("maxFps");
+        }
         changed.push("optimize");
     }
 

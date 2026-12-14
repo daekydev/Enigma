@@ -116,6 +116,33 @@ icinde degistirsen bile bir sonraki acilista launcher'in degeri gecerli olur:
 | Isleme cozunurlugu | Oyunu yuzeyin %40-%100'unde cizer, GPU buyutur; FPS artar |
 | Pencere cozunurlugu | `--width` / `--height` oyun argumanlari |
 
+### Surum ve yukleyici indirme
+
+**Surumu indir (arka planda)** dugmesi secilen oyun surumunu, yukleyiciyi,
+kutuphaneleri ve asset dosyalarini indirir; oyunu baslatmaz. Indirme sirasinda
+uygulamayi arka plana alabilirsin: islem durmaz ve ilerleme bildirimde gorunur.
+Bildirime dokunmak launcher'i geri getirir.
+
+Yukleyici secimi `vanilla`, `fabric`, `quilt`. Secilen oyun surumu icin yukleyicinin
+kendi meta sunucusundan surum listesi alinir (**Yukleyici surumu**). Liste bos
+kalirsa en son surum kullanilir.
+
+### Performans modu (sabit 60 FPS)
+
+**Performans modu** tek tikla dusuk RAM'li telefonlar icin ayar yapar:
+
+gorunum mesafesi 8, simulasyon 5, FPS siniri 60, isleme cozunurlugu %70, grafik
+hizli. Ayrica su isler yapilir:
+
+| Katman | Ne yapar |
+| --- | --- |
+| `options.txt` | AO, yumusak isik, bulut, golge, mipmap ve parca sayisini kapatir; vsync'i kapatir; FPS'i 60'a sinirlar |
+| JVM | G1 bolge boyutu heap'e gore (kucuk heap = kucuk bolge), 40 ms hedef duraklama, string tekilleştirme, `UsePerfData` kapali |
+| Native | `glfwSwapBuffers` kare hizlandirici: kalan kare suresini uyur, boylece kareler duzenli gelir |
+| Cizim | Dokunmatik katman her karede yeni bellek ayirmaz; kontroller gizliyken hic cizilmez |
+
+RAM kaydiricisi cihazin toplam RAM'inin dortte birini gecmez.
+
 ### Mod yonetimi
 
 **Mod yonetimi** dugmesi `files/game/mods` klasorunu listeler. Her mod icin:
@@ -131,8 +158,9 @@ Modlar icin surum seciminde `fabric` veya `quilt` yukleyici gerekir.
 
 1. APK'yi kur, ac.
 2. Kullanici adi, surum, mod yukleyici (vanilla/fabric/quilt) sec.
-3. RAM ve kontrol boyutunu ayarla, **BASLAT**.
-4. Ilk acilista surum dosyalari iner (yuzlerce MB).
+3. RAM ve kontrol boyutunu ayarla. Dosyalari onceden indirmek icin
+   **Surumu indir** dugmesini kullan; indirme arka planda ve bildirimde surer.
+4. **BASLAT**. Ilk acilista eksik dosyalar iner (yuzlerce MB).
 5. Log: `adb logcat -s Enigma` ve `files/game/logs/latest.log`.
 
 Kontroller: sol alt sanal joystick, sag yarida surukleme = bakis, sag
@@ -149,7 +177,9 @@ hotbar, sag ustte perspektif (F5) ve ESC.
    arar.
 3. **Ses**: OpenAL stub sessizdir. AAudio'ya baglanmasi gerekir.
 4. **Microsoft hesabi**: sadece cevrimdisi hesap var.
-5. **Forge/NeoForge**: yuklenmiyor, Fabric ve Quilt var.
+5. **Forge/NeoForge**: yuklenmiyor. Bu yukleyiciler kurulum jar'ini calistirip
+   `client-extra` / srg jar'larini uretir; cihazda ikinci bir JVM calistirmak
+   gerekir, o yuzden simdilik yalnizca Fabric ve Quilt var.
 6. **Dokunmatik kontrol duzeni**: cihazda gorulmedi, ilk testte ayar gerekir.
 
 ## Yerel kontrol
