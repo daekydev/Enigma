@@ -148,11 +148,13 @@ class MainActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(view) })
     }
 
-    /** Shows the crash text of the previous run, then deletes it. */
+    /** Shows the crash text of the previous run, keeping the file for the log button. */
     private fun reportLastCrash() {
         val file = File(filesDir, "crash.txt")
         if (!file.isFile) return
         val text = runCatching { file.readText() }.getOrNull() ?: return
+        // Keep a copy that the "Hata günlüğü (tam)" button can still read.
+        runCatching { File(filesDir, "crash.last.txt").writeText(text) }
         file.delete()
         AlertDialog.Builder(this)
             .setTitle("Önceki açılış kapandı")
@@ -165,9 +167,15 @@ class MainActivity : Activity() {
     private fun showLogDialog() {
         val builder = StringBuilder()
         val crash = File(filesDir, "crash.txt")
-        if (crash.isFile) {
+        val crashLast = File(filesDir, "crash.last.txt")
+        val crashFile = when {
+            crash.isFile -> crash
+            crashLast.isFile -> crashLast
+            else -> null
+        }
+        if (crashFile != null) {
             builder.append("===== crash.txt =====\n")
-            builder.append(runCatching { crash.readText() }.getOrDefault("(okunamadı)"))
+            builder.append(runCatching { crashFile.readText() }.getOrDefault("(okunamadı)"))
             builder.append("\n\n")
         }
         val stdout = File(filesDir, "game/logs/stdout.log")

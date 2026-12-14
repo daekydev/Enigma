@@ -84,12 +84,16 @@ jobs:
           cp -a /tmp/jre/. android/app/src/main/assets/jre/
           find android/app/src/main/assets/jre -name "libjvm.so" -print
 
-      - name: Bundle LWJGL natives (optional)
-        if: ${{ vars.LWJGL_NATIVES_URL != '' }}
+      - name: Bundle LWJGL natives
         run: |
+          set -e
           rm -rf /tmp/lwjgl android/app/src/main/assets/natives
           mkdir -p /tmp/lwjgl android/app/src/main/assets/natives
-          curl -fL "${{ vars.LWJGL_NATIVES_URL }}" -o /tmp/lwjgl.zip
+          LWJGL_URL="${{ vars.LWJGL_NATIVES_URL }}"
+          if [ -z "$LWJGL_URL" ]; then
+            LWJGL_URL="https://github.com/Anmican/AndroidLWJGL-build/releases/download/3.4.3-android.4/lwjgl-3.4.3-android-arm64.zip"
+          fi
+          curl -fL "$LWJGL_URL" -o /tmp/lwjgl.zip
           unzip -o /tmp/lwjgl.zip -d /tmp/lwjgl
           find /tmp/lwjgl -name "*.so" -exec cp {} android/app/src/main/assets/natives/ \;
           ls android/app/src/main/assets/natives

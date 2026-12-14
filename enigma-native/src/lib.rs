@@ -87,9 +87,10 @@ pub fn init_logging() {
         // Capture native crashes (segfault etc.) so the user can report them.
         unsafe extern "C" fn native_crash(sig: i32) {
             if let Some(state) = app() {
+                let bt = std::backtrace::Backtrace::force_capture();
                 let _ = std::fs::write(
                     state.files_dir.join("crash.txt"),
-                    format!("Native sinyal (crash): {sig}"),
+                    format!("Native sinyal (crash): {sig}\n{bt}"),
                 );
             }
             // Restore default handler and re-raise.
