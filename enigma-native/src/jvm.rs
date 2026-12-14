@@ -1,10 +1,14 @@
 //! JVM bootstrap: loads a bundled Android OpenJDK and runs Minecraft.
 
 use jni::objects::{JObject, JValue};
-use jni::JavaVM;
-use jni_sys::{JavaVMInitArgs, JNI_GetCreatedJavaVMs, JNI_VERSION_1_8};
+use jni::JNIEnv;
+use jni_sys::{JavaVMInitArgs, JNI_VERSION_1_8};
 use std::ffi::{c_char, c_void, CString};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set once `JNI_CreateJavaVM` succeeded in this process.
+static JVM_STARTED: AtomicBool = AtomicBool::new(false);
 
 pub struct JvmSpec {
     pub jre_home: PathBuf,
@@ -107,10 +111,11 @@ pub fn launch(spec: &JvmSpec) -> Result<(), String> {
     }
     log::info!("JVM started");
 
-    let vm = unsafe { JavaVM::from_raw(vm_ptr) }.map_err(|e| format!("JavaVM: {e}"))?;
-    let mut env = vm
-        .attach_current_thread()
-        .map_err(|e| format!("attach: {e}"))?;
+    // The calling thread is already attached to the new JVM, so its JNIEnv is
+    // used directly. No JavaVM wrapper is needed.
+    let mut env = unsafe { JNIEnv::from_raw(env_ptr as *mut jni_sys::JNIEnv) }
+        .map_err(|e| format!("JNIEnv: {e}"))?;
+    JVM_STARTED.store(true, Ordering::SeqCst);
 
     let main_class = spec.main_class.replace('.', "/");
     env.with_local_frame(16, |env| -> jni::errors::Result<()> {
@@ -136,14 +141,9 @@ pub fn launch(spec: &JvmSpec) -> Result<(), String> {
     Ok(())
 }
 
-/// True when a JVM is already inside this process (second launch attempt).
+/// True when our JVM already runs in this process (second launch attempt).
 pub fn jvm_exists() -> bool {
-    unsafe {
-        let mut vm: *mut jni_sys::JavaVM = std::ptr::null_mut();
-        let mut count: i32 = 0;
-        let rc = JNI_GetCreatedJavaVMs(&mut vm, 1, &mut count);
-        rc == 0 && count > 0
-    }
+    JVM_STARTED.load(Ordering::SeqCst)
 }
 
 /// Finds a JRE inside the app directory. CI can bundle one, users can drop one in.

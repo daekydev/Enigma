@@ -70,5 +70,19 @@ pub fn init_logging() {
                     .with_tag("Enigma"),
             );
         }
+        // A Rust panic must leave a trace the user can read on the next start.
+        std::panic::set_hook(Box::new(|info| {
+            log::error!("panic: {info}");
+            if let Some(state) = app() {
+                let path = state.files_dir.join("crash.txt");
+                let text = format!(
+                    "Enigma kapandi (rust panic)\ntarih: {:?}\n{}\n{}",
+                    std::time::SystemTime::now(),
+                    info,
+                    std::backtrace::Backtrace::force_capture()
+                );
+                let _ = std::fs::write(path, text);
+            }
+        }));
     });
 }
