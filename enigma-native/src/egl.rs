@@ -6,8 +6,16 @@
 //! keeps the context that the game thread already made current. Destroying a
 //! context that a running thread still uses is what made Android abort with
 //! "pthread_mutex_lock called on a destroyed mutex".
+//!
+//! A task never becomes current by accident: the GL function shim calls
+//! [`ensure_current`] before every forwarded entry point, and [`make_current`]
+//! falls back to a 1x1 pbuffer while the Android view has no surface. Minecraft
+//! asks for GL capabilities before its window is shown, and a missing context
+//! there is a fatal `There is no OpenGL context current` error.
 
+use std::cell::Cell;
 use std::ffi::{c_char, c_void};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -18,6 +26,7 @@ pub const EGL_OPENGL_ES2_BIT: i32 = 0x0004;
 pub const EGL_OPENGL_ES3_BIT: i32 = 0x0040;
 pub const EGL_SURFACE_TYPE: i32 = 0x3033;
 pub const EGL_WINDOW_BIT: i32 = 0x0004;
+pub const EGL_PBUFFER_BIT: i32 = 0x0001;
 pub const EGL_RED_SIZE: i32 = 0x3024;
 pub const EGL_GREEN_SIZE: i32 = 0x3023;
 pub const EGL_BLUE_SIZE: i32 = 0x3022;
@@ -42,6 +51,7 @@ extern "C" {
     fn eglInitialize(dpy: EGLDisplay, major: *mut EGLint, minor: *mut EGLint) -> u32;
     fn eglChooseConfig(dpy: EGLDisplay, attribs: *const EGLint, configs: *mut EGLConfig, n: EGLint, num: *mut EGLint) -> u32;
     fn eglCreateWindowSurface(dpy: EGLDisplay, config: EGLConfig, window: *mut c_void, attribs: *const EGLint) -> EGLSurface;
+    fn eglCreatePbufferSurface(dpy: EGLDisplay, config: EGLConfig, attribs: *const EGLint) -> EGLSurface;
     fn eglCreateContext(dpy: EGLDisplay, config: EGLConfig, share: EGLContext, attribs: *const EGLint) -> EGLContext;
     fn eglMakeCurrent(dpy: EGLDisplay, draw: EGLSurface, read: EGLSurface, ctx: EGLContext) -> u32;
     fn eglGetCurrentContext() -> EGLContext;
@@ -77,6 +87,8 @@ struct Core {
     display: EGLDisplay,
     config: EGLConfig,
     context: EGLContext,
+    /// 1x1 pbuffer, current while the view has no surface.
+    pbuffer: EGLSurface,
     surface: Option<WindowSurface>,
     /// True when the game asked for a current context at least once.
     wanted: bool,
@@ -87,16 +99,32 @@ unsafe impl Send for Core {}
 
 static CORE: OnceLock<Mutex<Core>> = OnceLock::new();
 
+/// Address of the EGL context, for the lock-free fast path in [`ensure_current`].
+static CONTEXT_ADDR: AtomicUsize = AtomicUsize::new(0);
+
+/// Changes each time a different surface must be bound.
+static GENERATION: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    /// Surface generation this thread bound last. 0 means "nothing bound".
+    static BOUND: Cell<u64> = const { Cell::new(0) };
+}
+
 fn core() -> &'static Mutex<Core> {
     CORE.get_or_init(|| {
         Mutex::new(Core {
             display: std::ptr::null_mut(),
             config: std::ptr::null_mut(),
             context: std::ptr::null_mut(),
+            pbuffer: std::ptr::null_mut(),
             surface: None,
             wanted: false,
         })
     })
+}
+
+fn generation() -> u64 {
+    GENERATION.load(Ordering::Relaxed)
 }
 
 /// Creates display, config and context if they do not exist yet.
@@ -116,29 +144,43 @@ unsafe fn ensure_core(c: &mut Core) -> bool {
         log::error!("eglInitialize failed: {:#x}", eglGetError());
         return false;
     }
-    let configs_attr = [
-        EGL_RENDERABLE_TYPE,
-        EGL_OPENGL_ES3_BIT | EGL_OPENGL_ES2_BIT,
-        EGL_SURFACE_TYPE,
-        EGL_WINDOW_BIT,
-        EGL_RED_SIZE,
-        8,
-        EGL_GREEN_SIZE,
-        8,
-        EGL_BLUE_SIZE,
-        8,
-        EGL_ALPHA_SIZE,
-        8,
-        EGL_DEPTH_SIZE,
-        24,
-        EGL_STENCIL_SIZE,
-        8,
-        EGL_NONE,
-    ];
+    // Ask for a config that can back both the window and the fallback pbuffer.
+    let mut surface_types = [EGL_WINDOW_BIT | EGL_PBUFFER_BIT, EGL_WINDOW_BIT];
     let mut config: EGLConfig = std::ptr::null_mut();
-    let mut count = 0;
-    if eglChooseConfig(display, configs_attr.as_ptr(), &mut config, 1, &mut count) != 1 || count < 1 {
-        log::error!("eglChooseConfig failed: {:#x}", eglGetError());
+    for bits in surface_types.iter_mut() {
+        let configs_attr = [
+            EGL_RENDERABLE_TYPE,
+            EGL_OPENGL_ES3_BIT | EGL_OPENGL_ES2_BIT,
+            EGL_SURFACE_TYPE,
+            *bits,
+            EGL_RED_SIZE,
+            8,
+            EGL_GREEN_SIZE,
+            8,
+            EGL_BLUE_SIZE,
+            8,
+            EGL_ALPHA_SIZE,
+            8,
+            EGL_DEPTH_SIZE,
+            24,
+            EGL_STENCIL_SIZE,
+            8,
+            EGL_NONE,
+        ];
+        let mut count = 0;
+        if eglChooseConfig(display, configs_attr.as_ptr(), &mut config, 1, &mut count) == 1
+            && count > 0
+        {
+            break;
+        }
+        log::warn!(
+            "eglChooseConfig with surface bits {:#x} failed: {:#x}",
+            *bits,
+            eglGetError()
+        );
+    }
+    if config.is_null() {
+        log::error!("no EGL config found");
         return false;
     }
     eglBindAPI(EGL_OPENGL_ES_API);
@@ -152,9 +194,25 @@ unsafe fn ensure_core(c: &mut Core) -> bool {
         log::error!("eglCreateContext failed: {:#x}", eglGetError());
         return false;
     }
+    let pbuffer_attr = [
+        EGL_WIDTH,
+        1,
+        EGL_HEIGHT,
+        1,
+        EGL_NONE,
+    ];
+    let pbuffer = eglCreatePbufferSurface(display, config, pbuffer_attr.as_ptr());
+    if pbuffer.is_null() {
+        log::warn!(
+            "eglCreatePbufferSurface failed: {:#x} (the game needs a view surface before GL works)",
+            eglGetError()
+        );
+    }
     c.display = display;
     c.config = config;
     c.context = context;
+    c.pbuffer = pbuffer;
+    CONTEXT_ADDR.store(context as usize, Ordering::Relaxed);
     log::info!("EGL context ready (EGL {major}.{minor})");
     true
 }
@@ -180,9 +238,7 @@ pub unsafe fn init_window(window: *mut c_void) -> bool {
     }
     // Drop the previous surface (rotation, resume after background).
     if let Some(old) = c.surface.take() {
-        eglMakeCurrent(c.display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
-        eglDestroySurface(c.display, old.surface);
-        ANativeWindow_release(old.window);
+        release_surface(&c, old);
     }
     let surface = eglCreateWindowSurface(c.display, c.config, window, std::ptr::null());
     if surface.is_null() {
@@ -196,18 +252,30 @@ pub unsafe fn init_window(window: *mut c_void) -> bool {
         width,
         height,
     });
-    if eglMakeCurrent(c.display, surface, surface, c.context) != 1 {
-        log::error!("eglMakeCurrent failed: {:#x}", eglGetError());
-    }
+    // A new surface means every thread must bind again; the game thread does
+    // that lazily from the GL shim, so this thread does not take the context.
+    GENERATION.fetch_add(1, Ordering::Relaxed);
     let wanted = c.wanted;
     drop(c);
     log::info!("EGL surface ready {width}x{height}");
     if wanted {
-        // The game thread may already run with this context; bind it again on
-        // the thread that will draw next.
+        // The game already uses GL: take the context on this thread so the
+        // first frame after the switch has one.
         let _ = make_current();
     }
     true
+}
+
+/// Unbinds and destroys one surface. Must be called with the lock held.
+unsafe fn release_surface(c: &Core, old: WindowSurface) {
+    if eglGetCurrentContext() == c.context {
+        // Only this thread can release its own binding.
+        eglMakeCurrent(c.display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+    }
+    if eglDestroySurface(c.display, old.surface) != 1 {
+        log::warn!("eglDestroySurface failed: {:#x}", eglGetError());
+    }
+    ANativeWindow_release(old.window);
 }
 
 pub fn size() -> (i32, i32) {
@@ -235,20 +303,48 @@ pub fn wait_ready(timeout_ms: u64) -> bool {
     }
 }
 
+/// Binds the EGL context on the calling thread. Uses the window surface when
+/// the view has one and the pbuffer otherwise, so GL never runs without a
+/// context.
 pub unsafe fn make_current() -> bool {
     let mut c = core().lock().unwrap();
-    let Some(surface) = c.surface.as_ref().map(|s| s.surface) else {
+    if c.context.is_null() {
         return false;
-    };
+    }
     c.wanted = true;
-    if !c.context.is_null() && eglGetCurrentContext() == c.context {
+    let target = c
+        .surface
+        .as_ref()
+        .map(|s| s.surface)
+        .filter(|s| !s.is_null())
+        .unwrap_or(c.pbuffer);
+    if target.is_null() {
+        return false;
+    }
+    let gen = generation();
+    if BOUND.with(|b| b.get()) == gen && eglGetCurrentContext() == c.context {
         return true;
     }
-    eglMakeCurrent(c.display, surface, surface, c.context) == 1
+    if eglMakeCurrent(c.display, target, target, c.context) == 1 {
+        BOUND.with(|b| b.set(gen));
+        true
+    } else {
+        log::error!("eglMakeCurrent failed: {:#x}", eglGetError());
+        false
+    }
 }
 
-/// Makes the context current before drawing. Cheap when it already is.
+/// Cheap check used by every GL entry point: bind only when this thread lost
+/// the context or the surface changed.
+#[inline]
 pub unsafe fn ensure_current() -> bool {
+    let ctx = CONTEXT_ADDR.load(Ordering::Relaxed);
+    if ctx != 0
+        && BOUND.with(|b| b.get()) == generation()
+        && eglGetCurrentContext() as usize == ctx
+    {
+        return true;
+    }
     make_current()
 }
 
@@ -271,9 +367,8 @@ pub unsafe fn set_swap_interval(interval: i32) {
 pub unsafe fn destroy() {
     let mut c = core().lock().unwrap();
     if let Some(old) = c.surface.take() {
-        eglMakeCurrent(c.display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
-        eglDestroySurface(c.display, old.surface);
-        ANativeWindow_release(old.window);
+        release_surface(&c, old);
+        GENERATION.fetch_add(1, Ordering::Relaxed);
         log::info!("EGL surface released");
     }
 }
@@ -282,13 +377,16 @@ pub unsafe fn destroy() {
 pub unsafe fn shutdown() {
     let mut c = core().lock().unwrap();
     if let Some(old) = c.surface.take() {
-        eglMakeCurrent(c.display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
-        eglDestroySurface(c.display, old.surface);
-        ANativeWindow_release(old.window);
+        release_surface(&c, old);
+    }
+    if !c.pbuffer.is_null() {
+        eglDestroySurface(c.display, c.pbuffer);
+        c.pbuffer = std::ptr::null_mut();
     }
     if !c.context.is_null() {
         eglDestroyContext(c.display, c.context);
         c.context = std::ptr::null_mut();
+        CONTEXT_ADDR.store(0, Ordering::Relaxed);
     }
     if !c.display.is_null() {
         eglTerminate(c.display);

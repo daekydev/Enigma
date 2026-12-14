@@ -37,6 +37,10 @@ macro_rules! forward {
     ($name:ident ( $($arg:ident : $ty:ty),* ) -> $ret:ty) => {
         #[no_mangle]
         pub unsafe extern "C" fn $name($($arg: $ty),*) -> $ret {
+            // The game may call GL from a thread that never made the context
+            // current, and the Android surface can change under us. Binding
+            // here keeps every call on a live context.
+            crate::egl::ensure_current();
             static PTR: OnceLock<usize> = OnceLock::new();
             let addr = *PTR.get_or_init(|| resolve(stringify!($name)));
             if addr == 0 {

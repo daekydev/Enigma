@@ -675,6 +675,7 @@ pub unsafe extern "C" fn glfwCreateWindow(
     if !egl::make_current() {
         log::warn!("glfwCreateWindow could not make the context current");
     }
+    crate::glshim::log_driver_info();
     log::info!("glfwCreateWindow {}x{}", surface_w, surface_h);
     window_ptr()
 }
