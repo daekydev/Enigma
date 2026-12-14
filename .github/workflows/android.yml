@@ -133,8 +133,15 @@ jobs:
           echo "$ZINK_SHA256  /tmp/zink.tar.xz" | sha256sum -c -
           mkdir -p /tmp/zink
           tar -xJf /tmp/zink.tar.xz -C /tmp/zink
+          # The archive keeps the .so files at its root on some releases and in
+          # a subfolder on others, so look them up instead of hardcoding a path.
           for lib in libEGL_mesa.so libglapi.so libcutils.so libzink_dri.so; do
-            cp "/tmp/zink/zink/$lib" android/app/src/main/assets/natives/
+            src=$(find /tmp/zink -name "$lib" -type f -print -quit)
+            if [ -z "$src" ]; then
+              echo "missing $lib in the Zink archive" >&2
+              exit 1
+            fi
+            cp "$src" android/app/src/main/assets/natives/
           done
           ls -l android/app/src/main/assets/natives/lib*mesa* android/app/src/main/assets/natives/libzink*
 
