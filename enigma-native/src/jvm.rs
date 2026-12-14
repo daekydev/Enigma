@@ -59,6 +59,10 @@ pub fn redirect_stdout(log_path: &Path) {
 pub fn launch(spec: &JvmSpec) -> Result<(), String> {
     let libjvm = find_libjvm(&spec.jre_home)
         .ok_or_else(|| format!("libjvm.so bulunamadi: {}", spec.jre_home.display()))?;
+    // Load libjvm into the global namespace first; libnet.so depends on it.
+    if let Ok(cpath) = CString::new(libjvm.to_string_lossy().as_bytes()) {
+        unsafe { libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
+    }
     // Make sure the JVM's own native libraries (libnet, libnio, ...) can be
     // resolved when they are loaded by name.
     let mut ld_path = format!("{}:{}", spec.jre_home.join("lib").display(), spec.jre_home.join("lib/server").display());
