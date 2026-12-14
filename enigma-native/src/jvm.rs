@@ -69,6 +69,19 @@ pub fn launch(spec: &JvmSpec) -> Result<(), String> {
         }
     }
     unsafe { std::env::set_var("LD_LIBRARY_PATH", &ld_path) };
+    // Preload the JRE libraries that libnio.so depends on into the global
+    // namespace. Setting LD_LIBRARY_PATH at runtime is too late for the
+    // Android linker, but an explicit global dlopen makes them resolvable.
+    for name in ["libnet.so", "libjava.so", "libverify.so"] {
+        let path = spec.jre_home.join("lib").join(name);
+        if path.is_file() {
+            if let Ok(cpath) = CString::new(path.to_string_lossy().as_bytes()) {
+                unsafe {
+                    libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL);
+                }
+            }
+        }
+    }
     log::info!("loading {}", libjvm.display());
 
     let classpath = spec
