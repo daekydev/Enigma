@@ -74,10 +74,27 @@ pub fn launch(spec: &JvmSpec) -> Result<(), String> {
     // Android linker, but an explicit global dlopen makes them resolvable.
     for name in ["libnet.so", "libjava.so", "libverify.so"] {
         let path = spec.jre_home.join("lib").join(name);
-        if path.is_file() {
-            if let Ok(cpath) = CString::new(path.to_string_lossy().as_bytes()) {
-                unsafe {
-                    libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL);
+        if !path.is_file() {
+            if name == "libnet.so" {
+                return Err(format!("JRE eksik: {} bulunamadi", path.display()));
+            }
+            continue;
+        }
+        if let Ok(cpath) = CString::new(path.to_string_lossy().as_bytes()) {
+            let handle = unsafe {
+                libc::dlopen(cpath.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL)
+            };
+            if handle.is_null() {
+                let err = unsafe {
+                    let p = libc::dlerror();
+                    if p.is_null() {
+                        "bilinmeyen hata".to_string()
+                    } else {
+                        std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+                    }
+                };
+                if name == "libnet.so" {
+                    return Err(format!("libnet.so yuklenemedi: {err}"));
                 }
             }
         }
