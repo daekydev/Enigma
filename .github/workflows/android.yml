@@ -188,6 +188,9 @@ jobs:
             fi
             cp "$src" android/app/src/main/assets/natives/
           done
+          # libglxshim.so is optional but useful for GLX-based callers.
+          src=$(find /tmp/zink -name "libglxshim.so" -type f -print -quit)
+          if [ -n "$src" ]; then cp "$src" android/app/src/main/assets/natives/; fi
           ls -l android/app/src/main/assets/natives/lib*mesa* android/app/src/main/assets/natives/libzink*
 
       - name: Set up Gradle
