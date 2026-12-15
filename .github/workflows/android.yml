@@ -10,7 +10,6 @@ on:
 env:
   CARGO_TERM_COLOR: always
   NDK_VERSION: 26.3.11579264
-  # The ubuntu runner image already ships the Android SDK.
   ANDROID_HOME: /usr/local/lib/android/sdk
   ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
@@ -20,49 +19,55 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Java 17
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Android SDK packages
+      - name: Set up Android SDK packages
         run: |
           set -e
-          SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -1 || true)"
+          SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
           if [ -z "$SDKMANAGER" ]; then
-            echo "cmdline-tools missing, installing"
-            curl -sSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdline.zip
-            unzip -q /tmp/cmdline.zip -d /tmp/cmdline
+            echo "cmdline-tools missing, installing latest..."
+            curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdline.zip
+            unzip -qo /tmp/cmdline.zip -d /tmp/cmdline
             mkdir -p "$ANDROID_HOME/cmdline-tools"
             rm -rf "$ANDROID_HOME/cmdline-tools/latest"
             mv /tmp/cmdline/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
             SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           fi
-          echo "Using $SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install "ndk;${NDK_VERSION}" "platforms;android-34" "build-tools;34.0.0"
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install \
+            "ndk;${NDK_VERSION}" \
+            "platforms;android-34" \
+            "build-tools;34.0.0"
+
+          mkdir -p android
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
 
-      - name: Rust toolchain
+      - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android
 
-      - name: Cache cargo
+      - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: cargo-ndk
+      - name: Install cargo-ndk
         run: cargo install cargo-ndk --version 3.5.4 --locked
 
-      - name: Remove old native libraries
-        run: rm -rf android/app/src/main/jniLibs
-
-      - name: Build native runtime
+      - name: Build native Rust runtime
         run: |
+          set -e
+          rm -rf android/app/src/main/jniLibs
+          mkdir -p android/app/src/main/jniLibs
           cargo ndk \
             -t arm64-v8a \
             -t x86_64 \
@@ -83,6 +88,7 @@ jobs:
       - name: Bundle Java runtime (optional)
         if: ${{ vars.JRE_URL != '' }}
         run: |
+          set -e
           rm -rf /tmp/jre android/app/src/main/assets/jre
           mkdir -p /tmp/jre android/app/src/main/assets/jre
           curl -fL "${{ vars.JRE_URL }}" -o /tmp/jre.tar
@@ -94,66 +100,156 @@ jobs:
           cp -a /tmp/jre/. android/app/src/main/assets/jre/
           find android/app/src/main/assets/jre -name "libjvm.so" -print
 
-      - name: Bundle LWJGL natives
+      - name: Download LWJGL natives from unilwjgl3-builder release
         run: |
           set -e
           rm -rf /tmp/lwjgl android/app/src/main/assets/natives
           mkdir -p /tmp/lwjgl android/app/src/main/assets/natives
-          # Use unilwjgl3-builder's 3.4.1 natives so the native version matches
-          # Mojang's 3.4.1 LWJGL jars (no "Incompatible versions" warnings).
-          TAG="v3.4.1-r6"
-          BASE="https://github.com/MojoLauncher/unilwjgl3-builder/releases/download/${TAG}"
-          for mod in lwjgl opengl vma stb; do
-            curl -fL "${BASE}/lwjgl-${mod}-natives-linux-arm64-3.4.1.jar" -o "/tmp/${mod}.jar"
+
+          API_URL="https://api.github.com/repos/MojoLauncher/unilwjgl3-builder/releases"
+          if [ -n "${{ vars.LWJGL_RELEASE_TAG }}" ]; then
+            TAG="${{ vars.LWJGL_RELEASE_TAG }}"
+          else
+            TAG="v3.4.1-r6"
+          fi
+          RELEASE_JSON=$(curl -fsSL "${API_URL}/tags/${TAG}")
+
+          echo "$RELEASE_JSON" | grep -E '"browser_download_url"|"name"' | head -n 40
+
+          URLS=$(echo "$RELEASE_JSON" | grep -oE 'https://[^"]*(arm64|aarch64|android)[^"]*\.(jar|zip|tar\.gz|tgz|tar\.xz)' || true)
+          if [ -z "$URLS" ]; then
+            echo "ERROR: No arm64/android native archive found in unilwjgl3-builder release ${TAG}."
+            exit 1
+          fi
+
+          for u in $URLS; do
+            fname=$(basename "$u")
+            echo "Downloading $fname from $u"
+            curl -fSL "$u" -o "/tmp/$fname"
+            case "$fname" in
+              *.jar|*.zip) unzip -qo "/tmp/$fname" -d /tmp/lwjgl ;;
+              *.tar.xz) tar -xJf "/tmp/$fname" -C /tmp/lwjgl ;;
+              *.tar.gz|*.tgz) tar -xzf "/tmp/$fname" -C /tmp/lwjgl ;;
+              *.tar) tar -xf "/tmp/$fname" -C /tmp/lwjgl ;;
+            esac
           done
-          for f in /tmp/lwjgl.jar /tmp/opengl.jar /tmp/vma.jar /tmp/stb.jar; do
-            unzip -o "$f" -d /tmp/lwjgl
-          done
+
           find /tmp/lwjgl -name "*.so" -exec cp {} android/app/src/main/assets/natives/ \;
-          # Pojav's bionic builds: OpenAL, FreeType and JNA dispatch. These
-          # cannot be taken from Maven (glibc) and are not in unilwjgl3-builder.
+          ls -la android/app/src/main/assets/natives
+
+      - name: Bundle Pojav bionic libs (OpenAL, FreeType, JNA)
+        run: |
+          set -e
           POJAV="https://github.com/PojavLauncherTeam/PojavLauncher/raw/refs/heads/v3_openjdk/app_pojavlauncher/src/main/jniLibs/arm64-v8a"
           for lib in libopenal.so libfreetype.so libjnidispatch.so; do
             curl -fL "${POJAV}/${lib}" -o "android/app/src/main/assets/natives/${lib}"
           done
-          # Minecraft's file dialogs need the tinyfd native, which the bundle
-          # omits. Build a bionic stub (no-ops) like before.
-          STUB_SRC=$GITHUB_WORKSPACE/native/tinyfd_stub.c
+          ls -l android/app/src/main/assets/natives/libopenal.so android/app/src/main/assets/natives/libfreetype.so android/app/src/main/assets/natives/libjnidispatch.so
+
+      - name: Build native stubs
+        run: |
+          set -e
           NDK="$ANDROID_NDK_HOME"
           TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          "$TOOLCHAIN/aarch64-linux-android26-clang" -shared -fPIC -o /tmp/liblwjgl_tinyfd_arm64.so "$STUB_SRC"
+
+          cat > /tmp/tinyfd_stub.c <<'TINYFD_EOF'
+#include <jni.h>
+#include <stdint.h>
+
+static const char TINYFD_VERSION[] = "3.10.0";
+
+JNIEXPORT jlong JNICALL
+Java_org_lwjgl_util_tinyfd_TinyFileDialogs_ntinyfd_1getGlobalChar(JNIEnv *env, jclass cls, jlong aCharVariableName) {
+    (void)env; (void)cls; (void)aCharVariableName;
+    return (jlong)(uintptr_t)TINYFD_VERSION;
+}
+
+JNIEXPORT jint JNICALL
+Java_org_lwjgl_util_tinyfd_TinyFileDialogs_ntinyfd_1getGlobalInt(JNIEnv *env, jclass cls, jlong aIntVariableName) {
+    (void)env; (void)cls; (void)aIntVariableName;
+    return 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_org_lwjgl_util_tinyfd_TinyFileDialogs_ntinyfd_1setGlobalInt(JNIEnv *env, jclass cls, jlong aIntVariableName, jint aValue) {
+    (void)env; (void)cls; (void)aIntVariableName; (void)aValue;
+    return 0;
+}
+
+JNIEXPORT void JNICALL
+Java_org_lwjgl_util_tinyfd_TinyFileDialogs_tinyfd_1beep(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+}
+
+JNIEXPORT jint JNICALL
+Java_org_lwjgl_util_tinyfd_TinyFileDialogs_ntinyfd_1notifyPopup(JNIEnv *env, jclass cls, jlong aTitle, jlong aMessage, jlong aIconType) {
+    (void)env; (void)cls; (void)aTitle; (void)aMessage; (void)aIconType;
+    return 1;
+}
+
+JNIEXPORT jint JNICALL
+Java_org_lwjgl_util_tinyfd_TinyFileDialogs_ntinyfd_1messageBox(JNIEnv *env, jclass cls, jlong aTitle, jlong aMessage, jlong aDialogType, jlong aIconType, jint aDefaultButton) {
+    (void)env; (void)cls; (void)aTitle; (void)aMessage; (void)aDialogType; (void)aIconType;
+    return aDefaultButton != 0 ? aDefaultButton : 1;
+}
+
+JNIEXPORT jlong JNICALL
+Java_org_lwjgl_util_tinyfd_TinyFileDialogs_ntinyfd_1inputBox(JNIEnv *env, jclass cls, jlong aTitle, jlong aMessage, jlong aDefaultInput) {
+    (void)env; (void)cls; (void)aTitle; (void)aMessage; (void)aDefaultInput;
+    return 0;
+}
+
+JNIEXPORT jlong JNICALL
+Java_org_lwjgl_util_tinyfd_TinyFileDialogs_ntinyfd_1saveFileDialog(JNIEnv *env, jclass cls, jlong aTitle, jlong aDefaultPathAndOrFile, jint aNumOfFilterPatterns, jlong aFilterPatterns, jlong aSingleFilterDescription) {
+    (void)env; (void)cls; (void)aTitle; (void)aDefaultPathAndOrFile; (void)aNumOfFilterPatterns; (void)aFilterPatterns; (void)aSingleFilterDescription;
+    return 0;
+}
+
+JNIEXPORT jlong JNICALL
+Java_org_lwjgl_util_tinyfd_TinyFileDialogs_ntinyfd_1openFileDialog(JNIEnv *env, jclass cls, jlong aTitle, jlong aDefaultPathAndOrFile, jint aNumOfFilterPatterns, jlong aFilterPatterns, jlong aSingleFilterDescription, jint aAllowMultipleSelects) {
+    (void)env; (void)cls; (void)aTitle; (void)aDefaultPathAndOrFile; (void)aNumOfFilterPatterns; (void)aFilterPatterns; (void)aSingleFilterDescription; (void)aAllowMultipleSelects;
+    return 0;
+}
+
+JNIEXPORT jlong JNICALL
+Java_org_lwjgl_util_tinyfd_TinyFileDialogs_ntinyfd_1selectFolderDialog(JNIEnv *env, jclass cls, jlong aTitle, jlong aDefaultPath) {
+    (void)env; (void)cls; (void)aTitle; (void)aDefaultPath;
+    return 0;
+}
+
+JNIEXPORT jlong JNICALL
+Java_org_lwjgl_util_tinyfd_TinyFileDialogs_ntinyfd_1colorChooser(JNIEnv *env, jclass cls, jlong aTitle, jlong aDefaultHexRGB, jlong aDefaultRGB, jlong aoResultRGB) {
+    (void)env; (void)cls; (void)aTitle; (void)aDefaultHexRGB; (void)aDefaultRGB; (void)aoResultRGB;
+    return 0;
+}
+TINYFD_EOF
+
+          "$TOOLCHAIN/aarch64-linux-android26-clang" -shared -fPIC -o /tmp/liblwjgl_tinyfd_arm64.so /tmp/tinyfd_stub.c
           cp /tmp/liblwjgl_tinyfd_arm64.so android/app/src/main/assets/natives/liblwjgl_tinyfd.so
-          # spvc (libspirv-cross.so) is not available as a bionic build. Stub it;
-          # Minecraft only loads it during startup and uses SPIR-V translation
-          # only on the Vulkan path, which we do not exercise on OpenGL.
+
           printf 'int enigma_spirvcross_stub = 0;\n' > /tmp/spirvcross_stub.c
           "$TOOLCHAIN/aarch64-linux-android26-clang" -shared -fPIC -o /tmp/libspirv-cross.so /tmp/spirvcross_stub.c
           cp /tmp/libspirv-cross.so android/app/src/main/assets/natives/libspirv-cross.so
-          # shaderc (libshaderc.so) stub, in case the Vulkan path is probed but
-          # no real bionic build is bundled.
+
           printf 'int enigma_shaderc_stub = 0;\n' > /tmp/shaderc_stub.c
           "$TOOLCHAIN/aarch64-linux-android26-clang" -shared -fPIC -o /tmp/libshaderc.so /tmp/shaderc_stub.c
           cp /tmp/libshaderc.so android/app/src/main/assets/natives/libshaderc.so
-          # x86_64 stubs (best effort)
-          "$TOOLCHAIN/x86_64-linux-android26-clang" -shared -fPIC -o /tmp/liblwjgl_tinyfd_x86.so "$STUB_SRC" 2>/dev/null || true
+
+          "$TOOLCHAIN/x86_64-linux-android26-clang" -shared -fPIC -o /tmp/liblwjgl_tinyfd_x86.so /tmp/tinyfd_stub.c 2>/dev/null || true
           "$TOOLCHAIN/x86_64-linux-android26-clang" -shared -fPIC -o /tmp/libspirv-cross_x86.so /tmp/spirvcross_stub.c 2>/dev/null || true
           "$TOOLCHAIN/x86_64-linux-android26-clang" -shared -fPIC -o /tmp/libshaderc_x86.so /tmp/shaderc_stub.c 2>/dev/null || true
-          ls android/app/src/main/assets/natives
+
+          ls -la android/app/src/main/assets/natives
 
       - name: Bundle Mesa Zink (desktop OpenGL)
         run: |
           set -e
-          # Mesa 23.0.4 + Kopper Zink for arm64. The launcher dlopens
-          # libEGL_mesa.so and asks it for a desktop OpenGL context; zink_dri
-          # turns the GL calls into Vulkan through the system loader.
           ZINK_URL="https://github.com/feeldev12/nerion-android-renderer/releases/download/renderer-zink-kopper/renderer-zink-kopper-arm64-v8a.tar.xz"
           ZINK_SHA256="706abef17ba696ab0dc4bc9c34b5016eaa4a4a7d2600d69c131fd0227ef82bdd"
           curl -fL "$ZINK_URL" -o /tmp/zink.tar.xz
           echo "$ZINK_SHA256  /tmp/zink.tar.xz" | sha256sum -c -
           mkdir -p /tmp/zink
           tar -xJf /tmp/zink.tar.xz -C /tmp/zink
-          # The archive keeps the .so files at its root on some releases and in
-          # a subfolder on others, so look them up instead of hardcoding a path.
           for lib in libEGL_mesa.so libglapi.so libcutils.so libzink_dri.so; do
             src=$(find /tmp/zink -name "$lib" -type f -print -quit)
             if [ -z "$src" ]; then
@@ -164,13 +260,18 @@ jobs:
           done
           ls -l android/app/src/main/assets/natives/lib*mesa* android/app/src/main/assets/natives/libzink*
 
-      - name: Gradle
-        uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: "8.7"
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Build APK
-        run: gradle -p android assembleDebug --stacktrace
+        run: |
+          set -e
+          if [ -f "android/gradlew" ]; then
+            chmod +x android/gradlew
+            (cd android && ./gradlew assembleDebug --stacktrace)
+          else
+            gradle -p android assembleDebug --stacktrace
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
