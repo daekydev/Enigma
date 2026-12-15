@@ -439,6 +439,16 @@ fn run_game(
     let _ = std::fs::create_dir_all(natives_dir.join("lwjgl"));
     let _ = std::fs::create_dir_all(natives_dir.join("netty"));
     let _ = std::fs::create_dir_all(natives_dir.join("java"));
+    // JNA: make the bionic libjnidispatch.so available under the tmpdir too,
+    // so JNA can load it by name even if java.library.path ordering fails.
+    if let Ok(entries) = std::fs::read_dir(&natives_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name == "libjnidispatch.so" {
+                let _ = std::fs::copy(entry.path(), natives_dir.join("jna").join("libjnidispatch.so"));
+            }
+        }
+    }
     let vk_dst = natives_dir.join("libvulkan.so.1");
     // Always (re)create the destination if it is missing or looks invalid
     // (zero size), so a stale/broken copy from an older install cannot survive.

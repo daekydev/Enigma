@@ -250,6 +250,9 @@ pub fn build(input: BuildInput<'_>) -> Result<LaunchPlan> {
             let mut value = format!("{}:{}", input.jre_home.join("lib").display(), input.jre_home.join("lib/server").display());
             value.push(':');
             value.push_str(&input.natives_dir.display().to_string());
+            // JNA's bionic libjnidispatch.so lives in natives/jna (and natives root).
+            value.push(':');
+            value.push_str(&input.natives_dir.join("jna").display().to_string());
             if let Some(dir) = &input.app_lib_dir {
                 value.push(':');
                 value.push_str(&dir.display().to_string());
@@ -260,6 +263,8 @@ pub fn build(input: BuildInput<'_>) -> Result<LaunchPlan> {
             let mut value = format!("{}:{}", input.jre_home.join("lib").display(), input.jre_home.join("lib/server").display());
             value.push(':');
             value.push_str(&input.natives_dir.display().to_string());
+            value.push(':');
+            value.push_str(&input.natives_dir.join("jna").display().to_string());
             if let Some(dir) = &input.app_lib_dir {
                 value.push(':');
                 value.push_str(&dir.display().to_string());
@@ -267,6 +272,14 @@ pub fn build(input: BuildInput<'_>) -> Result<LaunchPlan> {
             format!("-Dorg.lwjgl.librarypath={value}")
         },
         format!("-Dsun.boot.library.path={}:{}", input.jre_home.join("lib").display(), input.jre_home.join("lib/server").display()),
+        // JNA: keep its extracted native in our folder and point it at the
+        // bionic libjnidispatch.so we ship, so it does not extract the glibc
+        // one from the jar (which cannot load on Android).
+        format!("-Djna.library.path={}", input.natives_dir.display()),
+        format!("-Djna.tmpdir={}", input.natives_dir.join("jna").display()),
+        // LWJGL / Netty: extract to our folders instead of a random tmpdir.
+        format!("-Dorg.lwjgl.system.SharedLibraryExtractPath={}", input.natives_dir.join("lwjgl").display()),
+        format!("-Dio.netty.native.workdir={}", input.natives_dir.join("netty").display()),
     ]);
     if !input.gl_lib_name.is_empty() {
         jvm_args.push(format!("-Dorg.lwjgl.opengl.libname={}", input.gl_lib_name));

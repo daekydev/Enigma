@@ -531,9 +531,11 @@ pub unsafe fn init_window(window: *mut c_void) -> bool {
     let wanted = c.wanted;
     drop(c);
     log::info!("EGL surface ready {width}x{height}");
-    if wanted {
-        let _ = make_current();
-    }
+    // Do NOT bind the EGL context on this (UI) thread: an EGL context can only
+    // be current on one thread at a time, and binding it here would starve the
+    // game/render thread (eglMakeCurrent then fails with EGL_BAD_ACCESS). The
+    // game thread rebinds lazily through ensure_current().
+    let _ = wanted;
     true
 }
 
