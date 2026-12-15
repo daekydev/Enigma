@@ -99,26 +99,39 @@ jobs:
           set -e
           rm -rf /tmp/lwjgl android/app/src/main/assets/natives
           mkdir -p /tmp/lwjgl android/app/src/main/assets/natives
-          LWJGL_URL="${{ vars.LWJGL_NATIVES_URL }}"
-          if [ -z "$LWJGL_URL" ]; then
-            LWJGL_URL="https://github.com/Anmican/AndroidLWJGL-build/releases/download/3.4.3-android.4/lwjgl-3.4.3-android-arm64.zip"
-          fi
-          curl -fL "$LWJGL_URL" -o /tmp/lwjgl.zip
-          unzip -o /tmp/lwjgl.zip -d /tmp/lwjgl
+          # Use unilwjgl3-builder's 3.4.1 natives so the native version matches
+          # Mojang's 3.4.1 LWJGL jars (no "Incompatible versions" warnings).
+          TAG="v3.4.1-r6"
+          BASE="https://github.com/MojoLauncher/unilwjgl3-builder/releases/download/${TAG}"
+          for mod in lwjgl opengl vma stb; do
+            curl -fL "${BASE}/lwjgl-${mod}-natives-linux-arm64-3.4.1.jar" -o "/tmp/${mod}.jar"
+          done
+          for f in /tmp/lwjgl.jar /tmp/opengl.jar /tmp/vma.jar /tmp/stb.jar; do
+            unzip -o "$f" -d /tmp/lwjgl
+          done
           find /tmp/lwjgl -name "*.so" -exec cp {} android/app/src/main/assets/natives/ \;
-          # Minecraft's file dialogs need the tinyfd native, which the Anmican
-          # bundle omits. The official LWJGL jar ships a glibc-linked .so that
-          # cannot load on Android (bionic), so build a bionic stub that
-          # implements every tinyfd native entry point as a no-op. Minecraft
-          # only probes this library during startup, so no-op returns are
-          # enough; file dialogs are never used by the launcher.
+          # Pojav's bionic builds: OpenAL, FreeType and JNA dispatch. These
+          # cannot be taken from Maven (glibc) and are not in unilwjgl3-builder.
+          POJAV="https://github.com/PojavLauncherTeam/PojavLauncher/raw/refs/heads/v3_openjdk/app_pojavlauncher/src/main/jniLibs/arm64-v8a"
+          for lib in libopenal.so libfreetype.so libjnidispatch.so; do
+            curl -fL "${POJAV}/${lib}" -o "android/app/src/main/assets/natives/${lib}"
+          done
+          # Minecraft's file dialogs need the tinyfd native, which the bundle
+          # omits. Build a bionic stub (no-ops) like before.
           STUB_SRC=$GITHUB_WORKSPACE/native/tinyfd_stub.c
           NDK="$ANDROID_NDK_HOME"
           TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           "$TOOLCHAIN/aarch64-linux-android26-clang" -shared -fPIC -o /tmp/liblwjgl_tinyfd_arm64.so "$STUB_SRC"
           cp /tmp/liblwjgl_tinyfd_arm64.so android/app/src/main/assets/natives/liblwjgl_tinyfd.so
-          # x86_64 stub (best effort; other LWJGL natives are arm64-only)
+          # spvc (libspirv-cross.so) is not available as a bionic build. Stub it;
+          # Minecraft only loads it during startup and uses SPIR-V translation
+          # only on the Vulkan path, which we do not exercise on OpenGL.
+          printf 'int enigma_spirvcross_stub = 0;\n' > /tmp/spirvcross_stub.c
+          "$TOOLCHAIN/aarch64-linux-android26-clang" -shared -fPIC -o /tmp/libspirv-cross.so /tmp/spirvcross_stub.c
+          cp /tmp/libspirv-cross.so android/app/src/main/assets/natives/libspirv-cross.so
+          # x86_64 stubs (best effort)
           "$TOOLCHAIN/x86_64-linux-android26-clang" -shared -fPIC -o /tmp/liblwjgl_tinyfd_x86.so "$STUB_SRC" 2>/dev/null || true
+          "$TOOLCHAIN/x86_64-linux-android26-clang" -shared -fPIC -o /tmp/libspirv-cross_x86.so /tmp/spirvcross_stub.c 2>/dev/null || true
           ls android/app/src/main/assets/natives
 
       - name: Bundle Mesa Zink (desktop OpenGL)

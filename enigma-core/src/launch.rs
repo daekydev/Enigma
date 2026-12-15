@@ -241,6 +241,10 @@ pub fn build(input: BuildInput<'_>) -> Result<LaunchPlan> {
         "-Duser.language=en".into(),
         "-Duser.home=.".into(),
         "-Dfile.encoding=UTF-8".into(),
+        // JNA must believe it runs on Android, otherwise it extracts a glibc
+        // native that cannot load on bionic. With this property JNA uses the
+        // bundled libjnidispatch.so (bionic) instead.
+        "-Djava.vm.name=dalvik".to_string(),
         "-Dorg.lwjgl.glfw.libname=".to_string() + input.shim_lib_name,
         {
             let mut value = format!("{}:{}", input.jre_home.join("lib").display(), input.jre_home.join("lib/server").display());
