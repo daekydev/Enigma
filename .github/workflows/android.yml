@@ -94,28 +94,6 @@ jobs:
           cp -a /tmp/jre/. android/app/src/main/assets/jre/
           find android/app/src/main/assets/jre -name "libjvm.so" -print
 
-      - name: Bundle JNA native (bionic)
-        run: |
-          set -e
-          # Minecraft 26.2 needs JNA 5.17.0. JNA's jar ships a bionic build
-          # under com/sun/jna/android-<arch>/libjnidispatch.so, but JNA only
-          # picks it when java.vm.name contains "dalvik" (we set that). Extract
-          # it into jniLibs so System.loadLibrary("jnidispatch") succeeds.
-          JNA_VERSION="5.17.0"
-          rm -rf /tmp/jna
-          mkdir -p /tmp/jna
-          curl -fL "https://repo1.maven.org/maven2/net/java/dev/jna/jna/${JNA_VERSION}/jna-${JNA_VERSION}.jar" -o /tmp/jna.jar
-          cd /tmp/jna && unzip -o /tmp/jna.jar 'com/sun/jna/android-*/libjnidispatch.so'
-          NDK="$ANDROID_NDK_HOME"
-          mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/jniLibs/x86_64
-          if [ -f /tmp/jna/com/sun/jna/android-aarch64/libjnidispatch.so ]; then
-            cp /tmp/jna/com/sun/jna/android-aarch64/libjnidispatch.so android/app/src/main/jniLibs/arm64-v8a/libjnidispatch.so
-          fi
-          if [ -f /tmp/jna/com/sun/jna/android-x86-64/libjnidispatch.so ]; then
-            cp /tmp/jna/com/sun/jna/android-x86-64/libjnidispatch.so android/app/src/main/jniLibs/x86_64/libjnidispatch.so
-          fi
-          ls -l android/app/src/main/jniLibs/*/libjnidispatch.so
-
       - name: Bundle LWJGL natives
         run: |
           set -e
