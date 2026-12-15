@@ -435,6 +435,10 @@ fn run_game(
     // Best-effort: expose the system Vulkan loader under the name Minecraft asks for.
     let natives_dir = prepared.natives.clone();
     let _ = std::fs::create_dir_all(&natives_dir);
+    let _ = std::fs::create_dir_all(natives_dir.join("jna"));
+    let _ = std::fs::create_dir_all(natives_dir.join("lwjgl"));
+    let _ = std::fs::create_dir_all(natives_dir.join("netty"));
+    let _ = std::fs::create_dir_all(natives_dir.join("java"));
     let vk_dst = natives_dir.join("libvulkan.so.1");
     // Always (re)create the destination if it is missing or looks invalid
     // (zero size), so a stale/broken copy from an older install cannot survive.
