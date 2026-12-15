@@ -10,7 +10,6 @@ on:
 env:
   CARGO_TERM_COLOR: always
   NDK_VERSION: 26.3.11579264
-  # The ubuntu runner image already ships the Android SDK.
   ANDROID_HOME: /usr/local/lib/android/sdk
   ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
@@ -20,49 +19,55 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Java 17
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Android SDK packages
+      - name: Set up Android SDK packages
         run: |
           set -e
-          SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -1 || true)"
+          SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
           if [ -z "$SDKMANAGER" ]; then
-            echo "cmdline-tools missing, installing"
-            curl -sSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdline.zip
-            unzip -q /tmp/cmdline.zip -d /tmp/cmdline
+            echo "cmdline-tools missing, installing latest..."
+            curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdline.zip
+            unzip -qo /tmp/cmdline.zip -d /tmp/cmdline
             mkdir -p "$ANDROID_HOME/cmdline-tools"
             rm -rf "$ANDROID_HOME/cmdline-tools/latest"
             mv /tmp/cmdline/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
             SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           fi
-          echo "Using $SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install "ndk;${NDK_VERSION}" "platforms;android-34" "build-tools;34.0.0"
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install \
+            "ndk;${NDK_VERSION}" \
+            "platforms;android-34" \
+            "build-tools;34.0.0"
+
+          mkdir -p android
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
 
-      - name: Rust toolchain
+      - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android
 
-      - name: Cache cargo
+      - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: cargo-ndk
+      - name: Install cargo-ndk
         run: cargo install cargo-ndk --version 3.5.4 --locked
 
-      - name: Remove old native libraries
-        run: rm -rf android/app/src/main/jniLibs
-
-      - name: Build native runtime
+      - name: Build native Rust runtime
         run: |
+          set -e
+          rm -rf android/app/src/main/jniLibs
+          mkdir -p android/app/src/main/jniLibs
           cargo ndk \
             -t arm64-v8a \
             -t x86_64 \
@@ -70,37 +75,78 @@ jobs:
             build --release
           ls -R android/app/src/main/jniLibs
 
-      - name: Bundle Java runtime (optional)
-        if: ${{ vars.JRE_URL != '' }}
+      - name: Download LWJGL natives from unilwjgl3-builder release
         run: |
-          rm -rf /tmp/jre android/app/src/main/assets/jre
-          mkdir -p /tmp/jre android/app/src/main/assets/jre
-          curl -fL "${{ vars.JRE_URL }}" -o /tmp/jre.tar
-          case "${{ vars.JRE_URL }}" in
-            *.tar.xz) tar -xJf /tmp/jre.tar -C /tmp/jre --strip-components=1 ;;
-            *.tar.gz|*.tgz) tar -xzf /tmp/jre.tar -C /tmp/jre --strip-components=1 ;;
-            *) tar -xf /tmp/jre.tar -C /tmp/jre --strip-components=1 ;;
-          esac
-          cp -a /tmp/jre/. android/app/src/main/assets/jre/
-          find android/app/src/main/assets/jre -name "libjvm.so" -print
-
-      - name: Bundle LWJGL natives (optional)
-        if: ${{ vars.LWJGL_NATIVES_URL != '' }}
-        run: |
+          set -e
           rm -rf /tmp/lwjgl android/app/src/main/assets/natives
           mkdir -p /tmp/lwjgl android/app/src/main/assets/natives
-          curl -fL "${{ vars.LWJGL_NATIVES_URL }}" -o /tmp/lwjgl.zip
-          unzip -o /tmp/lwjgl.zip -d /tmp/lwjgl
-          find /tmp/lwjgl -name "*.so" -exec cp {} android/app/src/main/assets/natives/ \;
-          ls android/app/src/main/assets/natives
 
-      - name: Gradle
-        uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: "8.7"
+          API_URL="https://api.github.com/repos/MojoLauncher/unilwjgl3-builder/releases"
+          if [ -n "${{ vars.LWJGL_RELEASE_TAG }}" ]; then
+            RELEASE_JSON=$(curl -fsSL "${API_URL}/tags/${{ vars.LWJGL_RELEASE_TAG }}")
+          else
+            RELEASE_JSON=$(curl -fsSL "${API_URL}/latest")
+          fi
+
+          echo "$RELEASE_JSON" | grep -E '"browser_download_url"|"name"' | head -n 40
+
+          URLS=$(echo "$RELEASE_JSON" | grep -oE 'https://[^"]*(arm64|aarch64|android)[^"]*\.(jar|zip|tar\.gz|tgz|tar\.xz)' || true)
+          if [ -z "$URLS" ]; then
+            echo "ERROR: No arm64/android native archive found in unilwjgl3-builder release."
+            exit 1
+          fi
+
+          for u in $URLS; do
+            fname=$(basename "$u")
+            echo "Downloading $fname from $u"
+            curl -fSL "$u" -o "/tmp/$fname"
+            case "$fname" in
+              *.jar|*.zip) unzip -qo "/tmp/$fname" -d /tmp/lwjgl ;;
+              *.tar.xz) tar -xJf "/tmp/$fname" -C /tmp/lwjgl ;;
+              *.tar.gz|*.tgz) tar -xzf "/tmp/$fname" -C /tmp/lwjgl ;;
+              *.tar) tar -xf "/tmp/$fname" -C /tmp/lwjgl ;;
+            esac
+          done
+
+          find /tmp/lwjgl -name "*.so" -exec cp {} android/app/src/main/assets/natives/ \;
+          ls -la android/app/src/main/assets/natives
+
+      - name: Build native stubs
+        run: |
+          set -e
+          STUB_SRC="$GITHUB_WORKSPACE/native/tinyfd_stub.c"
+          NDK="$ANDROID_NDK_HOME"
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+
+          "$TOOLCHAIN/aarch64-linux-android26-clang" -shared -fPIC -o /tmp/liblwjgl_tinyfd_arm64.so "$STUB_SRC"
+          cp /tmp/liblwjgl_tinyfd_arm64.so android/app/src/main/assets/natives/liblwjgl_tinyfd.so
+
+          printf 'int enigma_spirvcross_stub = 0;\n' > /tmp/spirvcross_stub.c
+          "$TOOLCHAIN/aarch64-linux-android26-clang" -shared -fPIC -o /tmp/libspirv-cross.so /tmp/spirvcross_stub.c
+          cp /tmp/libspirv-cross.so android/app/src/main/assets/natives/libspirv-cross.so
+
+          printf 'int enigma_shaderc_stub = 0;\n' > /tmp/shaderc_stub.c
+          "$TOOLCHAIN/aarch64-linux-android26-clang" -shared -fPIC -o /tmp/libshaderc.so /tmp/shaderc_stub.c
+          cp /tmp/libshaderc.so android/app/src/main/assets/natives/libshaderc.so
+
+          "$TOOLCHAIN/x86_64-linux-android26-clang" -shared -fPIC -o /tmp/liblwjgl_tinyfd_x86.so "$STUB_SRC" 2>/dev/null || true
+          "$TOOLCHAIN/x86_64-linux-android26-clang" -shared -fPIC -o /tmp/libspirv-cross_x86.so /tmp/spirvcross_stub.c 2>/dev/null || true
+          "$TOOLCHAIN/x86_64-linux-android26-clang" -shared -fPIC -o /tmp/libshaderc_x86.so /tmp/shaderc_stub.c 2>/dev/null || true
+
+          ls -la android/app/src/main/assets/natives
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Build APK
-        run: gradle -p android assembleDebug --stacktrace
+        run: |
+          set -e
+          if [ -f "android/gradlew" ]; then
+            chmod +x android/gradlew
+            (cd android && ./gradlew assembleDebug --stacktrace)
+          else
+            gradle -p android assembleDebug --stacktrace
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
