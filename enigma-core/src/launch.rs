@@ -275,7 +275,7 @@ pub fn build(input: BuildInput<'_>) -> Result<LaunchPlan> {
         // JNA: keep its extracted native in our folder and point it at the
         // bionic libjnidispatch.so we ship, so it does not extract the glibc
         // one from the jar (which cannot load on Android).
-        format!("-Djna.library.path={}", input.natives_dir.display()),
+        format!("-Djna.library.path={}", input.natives_dir.join("jna").display()),
         format!("-Djna.tmpdir={}", input.natives_dir.join("jna").display()),
         // LWJGL / Netty: extract to our folders instead of a random tmpdir.
         format!("-Dorg.lwjgl.system.SharedLibraryExtractPath={}", input.natives_dir.join("lwjgl").display()),

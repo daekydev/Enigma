@@ -439,13 +439,16 @@ fn run_game(
     let _ = std::fs::create_dir_all(natives_dir.join("lwjgl"));
     let _ = std::fs::create_dir_all(natives_dir.join("netty"));
     let _ = std::fs::create_dir_all(natives_dir.join("java"));
-    // JNA: make the bionic libjnidispatch.so available under the tmpdir too,
-    // so JNA can load it by name even if java.library.path ordering fails.
-    if let Ok(entries) = std::fs::read_dir(&natives_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            if name == "libjnidispatch.so" {
-                let _ = std::fs::copy(entry.path(), natives_dir.join("jna").join("libjnidispatch.so"));
+    // JNA: ensure the bionic libjnidispatch.so (shipped in the APK's native lib
+    // dir, and possibly already copied into files/natives) is available under
+    // natives/jna, so JNA loads the bionic build instead of extracting the
+    // glibc one from its jar.
+    for src_dir in [native_libs.as_path(), natives.as_path()] {
+        if let Ok(entries) = std::fs::read_dir(src_dir) {
+            for entry in entries.flatten() {
+                if entry.file_name() == "libjnidispatch.so" {
+                    let _ = std::fs::copy(entry.path(), natives_dir.join("jna").join("libjnidispatch.so"));
+                }
             }
         }
     }
@@ -562,15 +565,12 @@ fn run_game(
     // Wait for the Android view surface so the context binds to a real window
     // surface instead of the (possibly unavailable) pbuffer fallback.
     let _ = crate::egl::wait_ready(10_000);
-    // Bind the GL context to this thread before the JVM starts, so the main
-    // Java thread (which is this thread) can call OpenGL immediately, even
-    // before Minecraft creates its window. Minecraft also calls
-    // glfwMakeContextCurrent later, which rebinds to the window surface.
-    unsafe {
-        if !crate::egl::make_current() {
-            log::warn!("could not bind the GL context before launch");
-        }
-    }
+    // Do NOT bind the EGL context on this background thread: an EGL context can
+    // only be current on one thread at a time, and binding it here would make
+    // eglMakeCurrent fail with EGL_BAD_ACCESS when the JVM's main thread tries
+    // to bind it (Minecraft's GlDevice then aborts with "No context is current").
+    // The JVM main thread binds lazily through glfwCreateWindow /
+    // glfwMakeContextCurrent.
     let gl_lib = match config.renderer.as_str() {
         "gl4es" => "libgl4es.so",
         // Zink: LWJGL takes every GL function from Mesa's EGL, which is also

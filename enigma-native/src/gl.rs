@@ -40,6 +40,8 @@ pub const GL_LINK_STATUS: GLenum = 0x8B82;
 macro_rules! glfn {
     ($name:ident ( $($arg:ident : $ty:ty),* ) -> $ret:ty) => {
         pub unsafe fn $name($($arg: $ty),*) -> $ret {
+            // Keep the backend context current on this thread before touching GL.
+            crate::egl::ensure_current();
             static PTR: OnceLock<usize> = OnceLock::new();
             let addr = *PTR.get_or_init(|| {
                 crate::egl::gl_proc(concat!(stringify!($name), "\0").as_bytes()) as usize
