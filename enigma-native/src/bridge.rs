@@ -442,7 +442,9 @@ fn run_game(
     let vk_dst = natives_dir.join("libvulkan.so.1");
     // Always (re)create the destination if it is missing or looks invalid
     // (zero size), so a stale/broken copy from an older install cannot survive.
-    let needs_copy = !vk_dst.is_file() || std::fs::metadata(&vk_dst).map(|m| m.len() == 0).unwrap_or(true);
+    // Always (re)create the loader entry: a stale or broken copy/symlink from an
+    // older install must not survive a new launch.
+    let needs_copy = true;
     if needs_copy {
         // Remove any stale file/symlink first.
         let _ = std::fs::remove_file(&vk_dst);
@@ -534,9 +536,10 @@ fn run_game(
     }
     // Also provide the unversioned name some code paths look for.
     let vk_dst2 = natives_dir.join("libvulkan.so");
-    if !vk_dst2.exists() && vk_dst.exists() {
-        if std::fs::copy(&vk_dst, &vk_dst2).is_err() {
-            let _ = std::os::unix::fs::symlink(&vk_dst, &vk_dst2);
+    let _ = std::fs::remove_file(&vk_dst2);
+    if vk_dst.exists() {
+        if std::os::unix::fs::symlink(&vk_dst, &vk_dst2).is_err() {
+            let _ = std::fs::copy(&vk_dst, &vk_dst2);
         }
     }
     let account = enigma_core::auth::Account::offline(&config.username);
