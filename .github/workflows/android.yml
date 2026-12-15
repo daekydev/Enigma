@@ -129,9 +129,15 @@ jobs:
           printf 'int enigma_spirvcross_stub = 0;\n' > /tmp/spirvcross_stub.c
           "$TOOLCHAIN/aarch64-linux-android26-clang" -shared -fPIC -o /tmp/libspirv-cross.so /tmp/spirvcross_stub.c
           cp /tmp/libspirv-cross.so android/app/src/main/assets/natives/libspirv-cross.so
+          # shaderc (libshaderc.so) stub, in case the Vulkan path is probed but
+          # no real bionic build is bundled.
+          printf 'int enigma_shaderc_stub = 0;\n' > /tmp/shaderc_stub.c
+          "$TOOLCHAIN/aarch64-linux-android26-clang" -shared -fPIC -o /tmp/libshaderc.so /tmp/shaderc_stub.c
+          cp /tmp/libshaderc.so android/app/src/main/assets/natives/libshaderc.so
           # x86_64 stubs (best effort)
           "$TOOLCHAIN/x86_64-linux-android26-clang" -shared -fPIC -o /tmp/liblwjgl_tinyfd_x86.so "$STUB_SRC" 2>/dev/null || true
           "$TOOLCHAIN/x86_64-linux-android26-clang" -shared -fPIC -o /tmp/libspirv-cross_x86.so /tmp/spirvcross_stub.c 2>/dev/null || true
+          "$TOOLCHAIN/x86_64-linux-android26-clang" -shared -fPIC -o /tmp/libshaderc_x86.so /tmp/shaderc_stub.c 2>/dev/null || true
           ls android/app/src/main/assets/natives
 
       - name: Bundle Mesa Zink (desktop OpenGL)
