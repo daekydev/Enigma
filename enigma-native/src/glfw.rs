@@ -1224,7 +1224,14 @@ pub unsafe extern "C" fn glfwMakeContextCurrent(_window: *mut GLFWwindow) {
 
 #[no_mangle]
 pub unsafe extern "C" fn glfwGetCurrentContext() -> *mut GLFWwindow {
-    window_ptr()
+    // Only claim a current context when our EGL context really is bound on
+    // this thread. Lying here makes callers skip glfwMakeContextCurrent and
+    // then crash on the first GL call.
+    if crate::egl::is_context_current() {
+        window_ptr()
+    } else {
+        std::ptr::null_mut()
+    }
 }
 
 #[no_mangle]

@@ -612,6 +612,14 @@ pub unsafe fn make_current() -> bool {
     }
 }
 
+/// True when our EGL context is already current on the calling thread.
+pub fn is_context_current() -> bool {
+    unsafe {
+        let ctx = CONTEXT_ADDR.load(Ordering::Relaxed);
+        ctx != 0 && (api().get_current_context)() as usize == ctx
+    }
+}
+
 /// Cheap check used by every GL entry point: bind only when this thread lost
 /// the context or the surface changed.
 #[inline]

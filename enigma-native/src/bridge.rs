@@ -540,6 +540,15 @@ fn run_game(
     if config.renderer == "zink" {
         crate::egl::ensure_backend();
     }
+    // Bind the GL context to this thread before the JVM starts, so the main
+    // Java thread (which is this thread) can call OpenGL immediately, even
+    // before Minecraft creates its window. Minecraft also calls
+    // glfwMakeContextCurrent later, which rebinds to the window surface.
+    unsafe {
+        if !crate::egl::make_current() {
+            log::warn!("could not bind the GL context before launch");
+        }
+    }
     let gl_lib = match config.renderer.as_str() {
         "gl4es" => "libgl4es.so",
         // Zink: LWJGL takes every GL function from Mesa's EGL, which is also
