@@ -504,17 +504,19 @@ fn run_game(
         // Deduplicate while keeping order.
         let mut seen = std::collections::HashSet::new();
         candidates.retain(|p| seen.insert(p.clone()));
-        // Copy first; if copying fails, fall back to a symlink.
+        // Prefer a symlink to the system loader: it keeps the real file's
+        // dependencies resolvable and avoids stale/broken copies. Fall back
+        // to a copy when symlinking is not allowed.
         let mut copied = false;
         for src in &candidates {
-            if std::fs::copy(src, &vk_dst).is_ok() {
+            if std::os::unix::fs::symlink(src, &vk_dst).is_ok() {
                 copied = true;
                 break;
             }
         }
         if !copied {
             for src in &candidates {
-                if std::os::unix::fs::symlink(src, &vk_dst).is_ok() {
+                if std::fs::copy(src, &vk_dst).is_ok() {
                     copied = true;
                     break;
                 }
@@ -540,6 +542,9 @@ fn run_game(
     if config.renderer == "zink" {
         crate::egl::ensure_backend();
     }
+    // Wait for the Android view surface so the context binds to a real window
+    // surface instead of the (possibly unavailable) pbuffer fallback.
+    let _ = crate::egl::wait_ready(10_000);
     // Bind the GL context to this thread before the JVM starts, so the main
     // Java thread (which is this thread) can call OpenGL immediately, even
     // before Minecraft creates its window. Minecraft also calls

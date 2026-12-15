@@ -1216,18 +1216,28 @@ pub unsafe extern "C" fn glfwGetClipboardString(_window: *mut GLFWwindow) -> *co
 
 #[no_mangle]
 pub unsafe extern "C" fn glfwMakeContextCurrent(_window: *mut GLFWwindow) {
-    egl::wait_ready(5_000);
-    if !egl::make_current() {
-        log::warn!("glfwMakeContextCurrent without a surface");
+    if !egl::wait_ready(15_000) {
+        log::warn!("glfwMakeContextCurrent: no EGL surface after 15s");
     }
+    // Try a few times: the surface can still be settling right after creation.
+    for attempt in 0..5 {
+        if egl::make_current() {
+            return;
+        }
+        if attempt < 4 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    log::warn!("glfwMakeContextCurrent: could not bind the EGL context");
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn glfwGetCurrentContext() -> *mut GLFWwindow {
-    // Only claim a current context when our EGL context really is bound on
-    // this thread. Lying here makes callers skip glfwMakeContextCurrent and
-    // then crash on the first GL call.
-    if crate::egl::is_context_current() {
+    // Make sure the context is actually bound before claiming it. For the
+    // direct (Zink/Mesa) path LWJGL calls GL functions without going through
+    // our shim, so the context must stay current; re-binding here recovers
+    // from a detached or stale binding instead of reporting "no context".
+    if crate::egl::ensure_current() {
         window_ptr()
     } else {
         std::ptr::null_mut()

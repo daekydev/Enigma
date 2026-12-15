@@ -590,6 +590,25 @@ pub unsafe fn make_current() -> bool {
     }
     let egl = api();
     c.wanted = true;
+    // If no window surface exists yet, wait briefly for the Android view to
+    // attach one. GL calls (Minecraft's GlDevice) arrive right after window
+    // creation, and a null surface with a null pbuffer would make every
+    // make_current fail.
+    if c.surface.is_none() && c.pbuffer.is_null() {
+        drop(c);
+        let deadline = Instant::now() + Duration::from_millis(2000);
+        while Instant::now() < deadline {
+            if is_ready() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        c = core().lock().unwrap();
+        if c.context.is_null() {
+            return false;
+        }
+        c.wanted = true;
+    }
     let target = c
         .surface
         .as_ref()
