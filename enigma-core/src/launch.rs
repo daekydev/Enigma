@@ -274,7 +274,9 @@ pub fn build(input: BuildInput<'_>) -> Result<LaunchPlan> {
         format!("-Dsun.boot.library.path={}:{}", input.jre_home.join("lib").display(), input.jre_home.join("lib/server").display()),
         // JNA: keep its extracted native in our folder and point it at the
         // bionic libjnidispatch.so we ship, so it does not extract the glibc
-        // one from the jar (which cannot load on Android).
+        // one from the jar (which cannot load on Android). nounpack prevents
+        // JNA from falling back to its bundled (glibc) native.
+        "-Djna.nounpack=true".to_string(),
         format!("-Djna.library.path={}", input.natives_dir.join("jna").display()),
         format!("-Djna.tmpdir={}", input.natives_dir.join("jna").display()),
         // LWJGL / Netty: extract to our folders instead of a random tmpdir.

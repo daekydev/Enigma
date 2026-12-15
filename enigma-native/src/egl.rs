@@ -624,13 +624,20 @@ pub unsafe fn make_current() -> bool {
     if BOUND.with(|b| b.get()) == gen && (egl.get_current_context)() == c.context {
         return true;
     }
-    if (egl.make_current)(c.display, target, target, c.context) == 1 {
-        BOUND.with(|b| b.set(gen));
-        true
-    } else {
-        log::error!("eglMakeCurrent failed: {:#x}", (egl.get_error)());
-        false
+    // If the context is currently bound on another thread, eglMakeCurrent returns
+    // EGL_BAD_ACCESS. Try to release it on this thread first (no-op if this
+    // thread does not own it) and retry once.
+    if (egl.make_current)(c.display, target, target, c.context) != 1 {
+        let err = (egl.get_error)();
+        (egl.make_current)(c.display, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        if (egl.make_current)(c.display, target, target, c.context) != 1 {
+            log::error!("eglMakeCurrent failed: {:#x}", (egl.get_error)());
+            return false;
+        }
+        let _ = err;
     }
+    BOUND.with(|b| b.set(gen));
+    true
 }
 
 /// True when our EGL context is already current on the calling thread.

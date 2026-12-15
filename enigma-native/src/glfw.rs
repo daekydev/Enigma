@@ -672,10 +672,14 @@ pub unsafe extern "C" fn glfwCreateWindow(
     if !monitor.is_null() {
         log::info!("fullscreen request ignored (Android is always fullscreen)");
     }
-    if !egl::make_current() {
-        log::warn!("glfwCreateWindow could not make the context current");
-    }
-    crate::glshim::log_driver_info();
+    // Do NOT bind the EGL context here: glfwCreateWindow may run on a different
+    // thread than the one that later initialises GL (Minecraft switches to the
+    // Render thread for GlDevice). Binding here would leave the context current
+    // on the creating thread, so the Render thread's glfwMakeContextCurrent fails
+    // with EGL_BAD_ACCESS and Minecraft aborts with "No context is current".
+    // Desktop GLFW also leaves the context unbound after creation; the caller
+    // must call glfwMakeContextCurrent explicitly. (Driver info is logged later,
+    // once glfwMakeContextCurrent has bound the context on the render thread.)
     log::info!("glfwCreateWindow {}x{}", surface_w, surface_h);
     window_ptr()
 }
@@ -1222,6 +1226,7 @@ pub unsafe extern "C" fn glfwMakeContextCurrent(_window: *mut GLFWwindow) {
     // Try a few times: the surface can still be settling right after creation.
     for attempt in 0..5 {
         if egl::make_current() {
+            crate::glshim::log_driver_info();
             return;
         }
         if attempt < 4 {
