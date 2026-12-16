@@ -219,7 +219,7 @@ pub fn stop() {
 }
 
 /// Starts the native game on a background thread.
-pub fn start(render_distance: i32) {
+pub fn start(render_distance: i32, world_path: Option<String>) {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -233,7 +233,7 @@ pub fn start(render_distance: i32) {
     let spawned = std::thread::Builder::new()
         .name("enigma-rust-game".into())
         .spawn(move || {
-            run(radius);
+            run(radius, world_path);
             RUNNING.store(false, Ordering::SeqCst);
             {
                 let mut guard = INPUT.lock().unwrap_or_else(|e| e.into_inner());
@@ -691,12 +691,25 @@ unsafe fn draw_world(
 
 // ------------------------------------------------------------------ loop
 
-fn run(radius: i32) {
+fn run(radius: i32, world_path: Option<String>) {
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(1337);
-    let mut game = Game::new(seed);
+    let mut game = if let Some(path) = world_path.as_deref() {
+        match Game::from_save(std::path::Path::new(path)) {
+            Ok(game) => {
+                log::info!("Rust oyunu dünya yükledi: {path}");
+                game
+            }
+            Err(err) => {
+                log::warn!("Dünya yüklenemedi, yeni dünya üretiliyor: {err}");
+                Game::new(seed)
+            }
+        }
+    } else {
+        Game::new(seed)
+    };
     let mut chunk_center = (
         game.player.position.x.floor() as i32 >> 4,
         game.player.position.z.floor() as i32 >> 4,

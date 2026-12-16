@@ -297,6 +297,51 @@ pub fn region_name(region_x: i32, region_z: i32) -> String {
     format!("r.{region_x}.{region_z}.mca")
 }
 
+/// Parses region coordinates from a region file name.
+pub fn parse_region_name(name: &str) -> Option<(i32, i32)> {
+    let stem = name.strip_suffix(".mca")?;
+    let parts: Vec<&str> = stem.split('.').collect();
+    if parts.len() != 3 || parts[0] != "r" {
+        return None;
+    }
+    Some((parts[1].parse().ok()?, parts[2].parse().ok()?))
+}
+
+/// Reads a world folder (`level.dat` + `region/*.mca`) into the native world.
+pub fn load_world_from_dir(dir: &std::path::Path) -> Result<(World, LevelInfo), String> {
+    let level_path = dir.join("level.dat");
+    let gzip = std::fs::read(&level_path)
+        .map_err(|e| format!("level.dat okunamadi: {e}"))?;
+    let info = read_level_dat(&gzip)?;
+    let mut world = World::empty(info.seed as u64);
+    let region_dir = dir.join("region");
+    if region_dir.is_dir() {
+        for entry in std::fs::read_dir(&region_dir)
+            .map_err(|e| format!("region klasoru okunamadi: {e}"))?
+        {
+            let entry = match entry {
+                Ok(value) => value,
+                Err(_) => continue,
+            };
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("mca") {
+                continue;
+            }
+            let Some((region_x, region_z)) = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(parse_region_name)
+            else {
+                continue;
+            };
+            if let Ok(data) = std::fs::read(&path) {
+                let _ = load_region(&mut world, &data, region_x, region_z);
+            }
+        }
+    }
+    Ok((world, info))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

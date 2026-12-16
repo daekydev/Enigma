@@ -71,6 +71,31 @@ impl Game {
         }
     }
 
+    /// Builds a game from a Minecraft save folder, if `level.dat` can be read.
+    pub fn from_save(dir: &std::path::Path) -> Result<Self, String> {
+        let (mut world, info) = crate::anvil::load_world_from_dir(dir)?;
+        let cx = info.spawn_x.div_euclid(16);
+        let cz = info.spawn_z.div_euclid(16);
+        world.ensure_around(cx, cz, 1);
+        let mut spawn_y = info.spawn_y;
+        if world.get_block(info.spawn_x, spawn_y, info.spawn_z).is_solid() {
+            spawn_y += 1;
+        }
+        let player = crate::player::Player::new(
+            info.spawn_x as f32 + 0.5,
+            spawn_y as f32 + 0.1,
+            info.spawn_z as f32 + 0.5,
+        );
+        Ok(Self {
+            world,
+            player,
+            input: crate::input::Input::default(),
+            selected_block: crate::block::Block::Stone,
+            sensitivity: 1.0,
+            time: 0.0,
+        })
+    }
+
     /// Advances the simulation. `dt` is clamped to a maximum step so a slow
     /// frame does not tunnel the player through blocks.
     pub fn update(&mut self, dt: f32) {
@@ -129,6 +154,16 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nbt::Value;
+    use std::collections::HashMap;
+
+    fn compound(pairs: Vec<(&str, Value)>) -> Value {
+        let mut map = HashMap::new();
+        for (k, v) in pairs {
+            map.insert(k.to_string(), v);
+        }
+        Value::Compound(map)
+    }
     use crate::block::Face;
     use crate::chunk::Chunk;
     use crate::mesh::mesh_chunk;
@@ -358,6 +393,39 @@ mod tests {
         assert!((f.x + 1.0).abs() < 1e-5); // yaw 90 looks toward -X
         p.apply_look(0.0, 100000.0, 1.0);
         assert!(p.pitch <= 89.5_f32.to_radians() + 1e-4);
+    }
+
+    #[test]
+    fn game_from_save_reads_level_dat() {
+        let unique = format!(
+            "enigma-test-save-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let dir = std::env::temp_dir().join(unique);
+        std::fs::create_dir_all(dir.join("region")).unwrap();
+        let data = compound(vec![(
+            "Data",
+            compound(vec![
+                ("LevelName", Value::String("Test Dunyam".into())),
+                ("SpawnX", Value::Int(5)),
+                ("SpawnY", Value::Int(70)),
+                ("SpawnZ", Value::Int(-3)),
+                ("RandomSeed", Value::Long(123456789)),
+            ]),
+        )]);
+        let encoded = crate::nbt::encode_root("", &data);
+        let gz = crate::nbt::compress_gzip(&encoded).unwrap();
+        std::fs::write(dir.join("level.dat"), gz).unwrap();
+
+        let game = Game::from_save(&dir).unwrap();
+        assert_eq!(game.player.position.x, 5.5);
+        assert_eq!(game.player.position.z, -2.5);
+        assert!(game.player.position.y > 69.0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

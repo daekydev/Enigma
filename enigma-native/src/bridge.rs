@@ -152,13 +152,29 @@ pub extern "system" fn Java_dev_enigma_launcher_Native_nativeStartNativeGame(
 ) -> jboolean {
     init_logging();
     let text = unsafe { read_string(&env, &config_json) }.unwrap_or_default();
-    let render_distance = serde_json::from_str::<serde_json::Value>(&text)
-        .ok()
+    let parsed = serde_json::from_str::<serde_json::Value>(&text).ok();
+    let render_distance = parsed
+        .as_ref()
         .and_then(|v| v.get("render_distance").and_then(|r| r.as_i64()))
         .unwrap_or(4) as i32;
+    let world_path = parsed.as_ref().and_then(|v| {
+        if let Some(path) = v.get("world_path").and_then(|p| p.as_str()) {
+            return Some(path.to_string());
+        }
+        let game_dir = v.get("game_dir").and_then(|p| p.as_str())?;
+        let saves = std::path::Path::new(game_dir).join("saves");
+        let entries = std::fs::read_dir(saves).ok()?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() && path.join("level.dat").is_file() {
+                return Some(path.to_string_lossy().into_owned());
+            }
+        }
+        None
+    });
     // The native game uses system OpenGL ES directly; no Mesa/Zink or JVM.
     crate::egl::set_renderer("gles");
-    crate::game::start(render_distance);
+    crate::game::start(render_distance, world_path);
     JNI_TRUE
 }
 

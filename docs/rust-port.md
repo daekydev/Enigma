@@ -40,7 +40,8 @@ Mojang'a ait surum/asset dosyalarini kullanicinin kendi kopyasindan indirme.
 - [x] **Adim 4 - Java dunya dosyalari**: `nbt.rs` (NBT okuyucu/yazici,
   gzip/zlib), `anvil.rs` (`level.dat` bilgisi, `.mca` bolge dosyasi, 1.18+
   `block_states` paleti ve eski `Blocks` bicimi). Blok adlari native tabloya
-  eslenir. Testler sentetik dosyalarla dogrulandi.
+  eslenir. Testler sentetik dosyalarla dogrulandi. Native mod, `game_dir/saves`
+  altinda `level.dat` bulursa dunyayi yukler; bulamazsa arazi uretir.
 - [ ] **Adim 5 - Asset yukleme**: kullanicinin kendi Minecraft kurulumundan
   `assets/indexes/*.json` + `assets/objects/*` dosyalarindan blok atlasi.
 - [ ] **Adim 6 - Oyunlasma**: envanter/hotbar, moblar, agiz/el, ses, arayuz,
