@@ -4,11 +4,13 @@
 //! chunk meshing, player physics/collision, block ray casting and
 //! platform-independent input. Rendering and Android wiring build on this.
 
+pub mod anvil;
 pub mod block;
 pub mod chunk;
 pub mod input;
 pub mod math;
 pub mod mesh;
+pub mod nbt;
 pub mod player;
 pub mod world;
 

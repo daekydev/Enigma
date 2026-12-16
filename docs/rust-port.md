@@ -37,8 +37,10 @@ Mojang'a ait surum/asset dosyalarini kullanicinin kendi kopyasindan indirme.
   surukleme, ates/kullan/zipla/egil/kos tuslari, hotbar) `enigma_game::Input`
   ve blok kirma/koymaya baglandi; launcher'a "RUST OYUNU (native)" dugmesi
   eklendi. Java runtime ve oyun dosyasi gerekmez.
-- [ ] **Adim 4 - Java dunya dosyalari**: `level.dat` (NBT) ve `.mca` bolge
-  dosyalarini okuyup `Chunk` yapisina yukle; vanilla kayitlari acilabilsin.
+- [x] **Adim 4 - Java dunya dosyalari**: `nbt.rs` (NBT okuyucu/yazici,
+  gzip/zlib), `anvil.rs` (`level.dat` bilgisi, `.mca` bolge dosyasi, 1.18+
+  `block_states` paleti ve eski `Blocks` bicimi). Blok adlari native tabloya
+  eslenir. Testler sentetik dosyalarla dogrulandi.
 - [ ] **Adim 5 - Asset yukleme**: kullanicinin kendi Minecraft kurulumundan
   `assets/indexes/*.json` + `assets/objects/*` dosyalarindan blok atlasi.
 - [ ] **Adim 6 - Oyunlasma**: envanter/hotbar, moblar, agiz/el, ses, arayuz,

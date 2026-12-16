@@ -6,8 +6,9 @@ license.workspace = true
 description = "Native Rust Minecraft-like voxel client core (world, meshing, physics, input)"
 
 [dependencies]
-# Kept dependency-free on purpose: the core must compile on every target
-# (Android, host, CI) without native libraries. A renderer layer comes later.
+# Pure-Rust gzip/zlib (miniz_oxide backend): no C libraries, builds on Android
+# and the host. Needed for level.dat (gzip NBT) and region files (zlib).
+flate2 = "1"
 
 [lib]
 name = "enigma_game"

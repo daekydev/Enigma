@@ -151,6 +151,9 @@ dependencies = [
 [[package]]
 name = "enigma-game"
 version = "0.1.0"
+dependencies = [
+ "flate2",
+]
 
 [[package]]
 name = "enigma-native"
