@@ -91,6 +91,9 @@ pub fn build(input: BuildInput<'_>) -> Result<LaunchPlan> {
         if lib.natives.is_some() {
             continue;
         }
+        if !library_is_needed(&lib.name) {
+            continue;
+        }
         if lib.name.split(':').nth(3).map_or(false, |c| c.starts_with("natives")) {
             continue;
         }
@@ -277,6 +280,9 @@ pub fn build(input: BuildInput<'_>) -> Result<LaunchPlan> {
         // one from the jar (which cannot load on Android). nounpack prevents
         // JNA from falling back to its bundled (glibc) native.
         "-Djna.nounpack=true".to_string(),
+        // JNA looks for libjnidispatch.so here first; point it at the copy we
+        // place in natives/jna so it never falls back to an incompatible build.
+        format!("-Djna.boot.library.path={}", input.natives_dir.join("jna").display()),
         format!("-Djna.library.path={}", input.natives_dir.join("jna").display()),
         format!("-Djna.tmpdir={}", input.natives_dir.join("jna").display()),
         // LWJGL / Netty: extract to our folders instead of a random tmpdir.
@@ -407,4 +413,30 @@ fn substitute_all(values: &mut [String], vars: &[(String, String)]) {
 
 fn maven_key_short(name: &str) -> String {
     name.split(':').nth(1).unwrap_or("library").to_string()
+}
+
+/// Libraries that only feed the optional system report or drag in a native
+/// dispatch library that does not match the Android build. They are safe to
+/// drop: Minecraft keeps working without them.
+pub fn library_is_needed(name: &str) -> bool {
+    !name.starts_with("net.java.dev.jna:")
+        && !name.starts_with("com.github.oshi:")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::library_is_needed;
+
+    #[test]
+    fn drops_jna_and_oshi() {
+        assert!(!library_is_needed("net.java.dev.jna:jna:5.17.0"));
+        assert!(!library_is_needed("net.java.dev.jna:jna-platform:5.17.0"));
+        assert!(!library_is_needed("com.github.oshi:oshi-core:6.9.0"));
+    }
+
+    #[test]
+    fn keeps_game_libraries() {
+        assert!(library_is_needed("org.lwjgl:lwjgl:3.4.1"));
+        assert!(library_is_needed("net.minecraft:client:1.0"));
+    }
 }
