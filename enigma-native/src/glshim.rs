@@ -77,9 +77,7 @@ forward!(glPixelStorei(pname: u32, param: i32) -> ());
 forward!(glFinish() -> ());
 forward!(glFlush() -> ());
 forward!(glGetError() -> u32);
-forward!(glGetString(name: u32) -> *const u8);
 forward!(glGetIntegerv(pname: u32, data: *mut i32) -> ());
-forward!(glGetFloatv(pname: u32, data: *mut f32) -> ());
 forward!(glGetBooleanv(pname: u32, data: *mut u8) -> ());
 forward!(glGetStringi(name: u32, index: u32) -> *const u8);
 forward!(glDrawArrays(mode: u32, first: i32, count: i32) -> ());
@@ -162,6 +160,52 @@ noop!(glPrimitiveRestartIndex(_index: u32));
 noop!(glDebugMessageCallback(_callback: *const c_void, _user: *const c_void));
 noop!(glDebugMessageControl(_source: u32, _kind: u32, _severity: u32, _count: i32, _ids: *const u32, _enabled: u8));
 noop!(glTexImage1D(_target: u32, _level: i32, _internal: i32, _w: i32, _border: i32, _format: u32, _kind: u32, _data: *const c_void));
+
+// Custom GL entry points that must not be forwarded verbatim.
+
+const GL_EXTENSIONS: u32 = 0x1F03;
+const GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT: u32 = 34047;
+
+#[no_mangle]
+pub unsafe extern "C" fn glGetString(name: u32) -> *const u8 {
+    crate::egl::ensure_current();
+    static PTR: OnceLock<usize> = OnceLock::new();
+    let addr = *PTR.get_or_init(|| resolve("glGetString"));
+    if addr == 0 {
+        return std::ptr::null();
+    }
+    let f: unsafe extern "C" fn(u32) -> *const u8 = std::mem::transmute(addr);
+    let p = f(name);
+    if name == GL_EXTENSIONS && !p.is_null() {
+        let text = std::ffi::CStr::from_ptr(p as *const std::ffi::c_char)
+            .to_string_lossy();
+        if text.contains("GL_EXT_texture_filter_anisotropic") {
+            let filtered = text.replace("GL_EXT_texture_filter_anisotropic", "");
+            if let Ok(cstr) = std::ffi::CString::new(filtered) {
+                return cstr.into_raw() as *const u8;
+            }
+        }
+    }
+    p
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn glGetFloatv(pname: u32, data: *mut f32) {
+    crate::egl::ensure_current();
+    if pname == GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT {
+        if !data.is_null() {
+            *data = 1.0;
+        }
+        return;
+    }
+    static PTR: OnceLock<usize> = OnceLock::new();
+    let addr = *PTR.get_or_init(|| resolve("glGetFloatv"));
+    if addr == 0 {
+        return;
+    }
+    let f: unsafe extern "C" fn(u32, *mut f32) = std::mem::transmute(addr);
+    f(pname, data);
+}
 
 /// Returns true when a symbol with this name can be resolved.
 pub fn available(name: &str) -> bool {
