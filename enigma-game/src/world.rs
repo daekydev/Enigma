@@ -114,7 +114,11 @@ impl World {
                     let block = if y == 0 {
                         Block::Bedrock
                     } else if y < height - 3 {
-                        Block::Stone
+                        if cave_at(self.seed, wx, y, wz, height) {
+                            Block::Air
+                        } else {
+                            Block::Stone
+                        }
                     } else if y < height {
                         Block::Dirt
                     } else if height <= WATER_LEVEL + 1 {
@@ -126,6 +130,52 @@ impl World {
                 }
                 for y in (height + 1)..=WATER_LEVEL {
                     chunk.set(x as usize, y as usize, z as usize, Block::Water);
+                }
+            }
+        }
+
+        // Add a few small trees on dry, flat-enough columns.
+        for z in 0..CHUNK_SIZE {
+            for x in 0..CHUNK_SIZE {
+                let wx = base_x + x;
+                let wz = base_z + z;
+                let height = height_at(self.seed, wx, wz).clamp(1, CHUNK_HEIGHT - 2);
+                if height <= WATER_LEVEL + 2 || !tree_at(self.seed, wx, wz) {
+                    continue;
+                }
+                let trunk = 4 + ((hash2(self.seed ^ 0x7a31, wx as i64, wz as i64) * 2.0) as i32);
+                if height + trunk + 3 >= CHUNK_HEIGHT {
+                    continue;
+                }
+                for dy in 1..=trunk {
+                    chunk.set(
+                        x as usize,
+                        (height + dy) as usize,
+                        z as usize,
+                        Block::Wood,
+                    );
+                }
+                let top = height + trunk;
+                for dy in -2..=2 {
+                    for dx in -2..=2 {
+                        for dz in -2..=2 {
+                            if dx * dx + dy * dy + dz * dz > 7 {
+                                continue;
+                            }
+                            let tx = x as i32 + dx;
+                            let ty = top as i32 + dy;
+                            let tz = z as i32 + dz;
+                            if !(0..CHUNK_SIZE).contains(&tx)
+                                || !(0..CHUNK_HEIGHT).contains(&ty)
+                                || !(0..CHUNK_SIZE).contains(&tz)
+                            {
+                                continue;
+                            }
+                            if chunk.get(tx as usize, ty as usize, tz as usize) == Block::Air {
+                                chunk.set(tx as usize, ty as usize, tz as usize, Block::Leaves);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -173,6 +223,32 @@ fn value_noise(seed: u64, x: f32, z: f32) -> f32 {
     let top = v00 + (v10 - v00) * tx;
     let bottom = v01 + (v11 - v01) * tx;
     top + (bottom - top) * tz
+}
+
+/// Small 3D hash in [0, 1).
+fn hash3(seed: u64, x: i64, y: i64, z: i64) -> f32 {
+    let mut h = seed
+        ^ (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (y as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)
+        ^ (z as u64).wrapping_mul(0x1505_7351_2A5B_4E3D);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xC4CE_B9FE_1A85_EC53);
+    h ^= h >> 33;
+    ((h >> 40) as f32) / ((1u64 << 24) as f32)
+}
+
+fn cave_at(seed: u64, x: i32, y: i32, z: i32, surface: i32) -> bool {
+    if y < 4 || y >= surface.saturating_sub(2) {
+        return false;
+    }
+    let n = hash3(seed ^ 0xc0ffee, x as i64, y as i64, z as i64);
+    n > 0.93
+}
+
+fn tree_at(seed: u64, x: i32, z: i32) -> bool {
+    hash2(seed ^ 0x5eed, x as i64, z as i64) < 0.012
 }
 
 /// Terrain height at a world column. Deterministic for a given seed.
