@@ -1,0 +1,14 @@
+[package]
+name = "enigma-game"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native Rust Minecraft-like voxel client core (world, meshing, physics, input)"
+
+[dependencies]
+# Kept dependency-free on purpose: the core must compile on every target
+# (Android, host, CI) without native libraries. A renderer layer comes later.
+
+[lib]
+name = "enigma_game"
+path = "src/lib.rs"

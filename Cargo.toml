@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["enigma-core", "enigma-native"]
+members = ["enigma-core", "enigma-native", "enigma-game"]
 
 [workspace.package]
 version = "0.1.0"
