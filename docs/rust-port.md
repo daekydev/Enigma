@@ -29,10 +29,14 @@ Mojang'a ait surum/asset dosyalarini kullanicinin kendi kopyasindan indirme.
   - Oyuncu fizigi, AABB carpismasi, yurume/ziplama, raycast (`player.rs`)
   - Platformdan bagimsiz girdi durumu (`input.rs`), `Game` dongusu (`lib.rs`)
   - 14 birim testi: `cargo test -p enigma-game`
-- [ ] **Adim 2 - Renderer**: `enigma-native` icindeki mevcut EGL/GLES yuzeyi
-  (veya `wgpu`) ile chunk mesh'lerini ciz; blok atlasi dokusunu yukle.
-- [ ] **Adim 3 - Android girdi**: mevcut `touch.rs` joystick/bakis/tuslarini
-  `Input`'a bagla; launcher'a "Rust oyunu" baslatma dugmesi ekle.
+- [x] **Adim 2 - Renderer**: `enigma-native/src/game.rs` mevcut EGL/GLES
+  yuzeyinde chunk mesh'lerini cizer; 16 katmanli prosedurel blok atlasi,
+  derinlik testi, arka yuz eleme ve yonlu golgelendirme. (`gles` ve Zink
+  masaustu GL icin ayri shader surumleri.)
+- [x] **Adim 3 - Android girdi**: mevcut `touch.rs` yerlesimi (joystick, bakis
+  surukleme, ates/kullan/zipla/egil/kos tuslari, hotbar) `enigma_game::Input`
+  ve blok kirma/koymaya baglandi; launcher'a "RUST OYUNU (native)" dugmesi
+  eklendi. Java runtime ve oyun dosyasi gerekmez.
 - [ ] **Adim 4 - Java dunya dosyalari**: `level.dat` (NBT) ve `.mca` bolge
   dosyalarini okuyup `Chunk` yapisina yukle; vanilla kayitlari acilabilsin.
 - [ ] **Adim 5 - Asset yukleme**: kullanicinin kendi Minecraft kurulumundan

@@ -134,8 +134,32 @@ pub extern "system" fn Java_dev_enigma_launcher_Native_nativeTouch(
     let ids = unsafe { read_ints(&env, &ids) };
     let xs = unsafe { read_floats(&env, &xs) };
     let ys = unsafe { read_floats(&env, &ys) };
-    let (w, h) = glfw::window_size();
-    touch::on_touch(action, &ids, &xs, &ys, w, h);
+    if crate::game::is_running() {
+        let (w, h) = crate::egl::size();
+        crate::game::on_touch(action, &ids, &xs, &ys, w, h);
+    } else {
+        let (w, h) = glfw::window_size();
+        touch::on_touch(action, &ids, &xs, &ys, w, h);
+    }
+}
+
+/// Starts the native Rust game mode (no JVM, no game files needed).
+#[no_mangle]
+pub extern "system" fn Java_dev_enigma_launcher_Native_nativeStartNativeGame(
+    env: JNIEnv,
+    _class: JClass,
+    config_json: JString,
+) -> jboolean {
+    init_logging();
+    let text = unsafe { read_string(&env, &config_json) }.unwrap_or_default();
+    let render_distance = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v.get("render_distance").and_then(|r| r.as_i64()))
+        .unwrap_or(4) as i32;
+    // The native game uses system OpenGL ES directly; no Mesa/Zink or JVM.
+    crate::egl::set_renderer("gles");
+    crate::game::start(render_distance);
+    JNI_TRUE
 }
 
 #[no_mangle]
@@ -198,7 +222,11 @@ pub extern "system" fn Java_dev_enigma_launcher_Native_nativeStopGame(
     _env: JNIEnv,
     _class: JClass,
 ) {
-    glfw::shutdown();
+    if crate::game::is_running() {
+        crate::game::stop();
+    } else {
+        glfw::shutdown();
+    }
 }
 
 #[no_mangle]

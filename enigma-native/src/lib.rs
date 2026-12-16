@@ -8,6 +8,7 @@
 
 mod bridge;
 mod egl;
+mod game;
 mod gl;
 mod glfw;
 mod glshim;

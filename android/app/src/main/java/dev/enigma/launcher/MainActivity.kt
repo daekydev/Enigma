@@ -395,6 +395,14 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = 32 })
 
+        column.addView(Button(this).apply {
+            text = "RUST OYUNU (native, deneysel)"
+            setOnClickListener { startNative() }
+        }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = 12 })
+
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 1000
             visibility = View.GONE
@@ -586,6 +594,28 @@ class MainActivity : Activity() {
         startPolling()
     }
 
+    /** Starts the native Rust game mode. Needs no Java runtime and no game files. */
+    private fun startNative() {
+        if (running) return
+        saveSettings()
+        beginWork("Rust oyunu hazırlanıyor")
+        Native.nativeSetControls(0.6f + scaleSeek.progress * 0.1f, 0.55f)
+        // Native game draws with system OpenGL ES, so it needs no Mesa.
+        Native.nativeSetRenderer("gles")
+        showGame()
+        val config = configJson()
+        thread(name = "enigma-rust-game-start") {
+            if (!Native.nativeStartNativeGame(config)) {
+                ui.post {
+                    Work.finish("Rust oyunu başlatılamadı")
+                    showPanel()
+                    Toast.makeText(this, "Rust oyunu başlatılamadı, günlüğe bak", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        startPolling()
+    }
+
     private fun showGame() {
         if (!Native.available) return
         running = true
@@ -626,6 +656,11 @@ class MainActivity : Activity() {
                     }
                     if (Work.active) Work.update(message, (progress * 100).toInt())
                     if (progress >= 0.98) Work.finish("Oyun açıldı")
+                    if (!active && message == "Rust oyunu kapandı") {
+                        Work.finish("Rust oyunu kapandı")
+                        showPanel()
+                        return
+                    }
                     if (!active && message.startsWith("Hata")) {
                         Work.finish(message)
                         showPanel()

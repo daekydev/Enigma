@@ -50,6 +50,7 @@ object Native {
     external fun nativeSetControlsVisible(visible: Boolean)
     external fun nativeStatus(): String
     external fun nativeStartGame(configJson: String, jreHome: String): Boolean
+    external fun nativeStartNativeGame(configJson: String): Boolean
     external fun nativeInstallGame(configJson: String): Boolean
     external fun nativeStopGame()
 }
