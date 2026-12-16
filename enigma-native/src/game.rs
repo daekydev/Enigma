@@ -33,6 +33,7 @@ const HOTBAR: [Block; 9] = [
 ];
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
+static SELECTED_SLOT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 struct Pointer {
     role: Role,
@@ -86,6 +87,10 @@ static INPUT: Mutex<Option<SharedInput>> = Mutex::new(None);
 
 pub fn is_running() -> bool {
     RUNNING.load(Ordering::SeqCst)
+}
+
+pub fn selected_hotbar() -> usize {
+    SELECTED_SLOT.load(Ordering::SeqCst)
 }
 
 /// Handles a batch of Android pointers while the native game is active.
@@ -772,7 +777,9 @@ fn run(radius: i32, world_path: Option<String>) {
                 None => (Input::default(), false, false, 0),
             }
         };
-        game.selected_block = HOTBAR[selected.min(HOTBAR.len() - 1)];
+        let selected_index = selected.min(HOTBAR.len() - 1);
+        game.selected_block = HOTBAR[selected_index];
+        SELECTED_SLOT.store(selected_index, Ordering::SeqCst);
         game.input = input;
         if break_req {
             if let Some([bx, _, bz]) = game.break_block() {

@@ -280,6 +280,13 @@ pub unsafe fn draw(width: i32, height: i32) {
     }
     mesh.quad(layout.hotbar_center, slot);
 
+    // Highlight the selected hotbar slot.
+    let selected = crate::game::selected_hotbar();
+    if selected < layout.hotbar.len() {
+        let rect = layout.hotbar[selected];
+        mesh.quad(rect, [0.34, 0.78, 0.55, 0.35 * alpha]);
+    }
+
     // Crosshair.
     let cx = width as f32 * 0.5;
     let cy = height as f32 * 0.5;
